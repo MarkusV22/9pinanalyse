@@ -6,7 +6,8 @@
     ref: { w: 2032, h: 1148 },
     lanes: [1, 2, 3, 4],
     litThreshold: 160,
-    region: { x: 400, y: 200, w: 1210, h: 165 }, // Ausschnitt mit Kegelbildern + Geschwindigkeit
+    region: [380, 1640, 190, 380],      // [x0,x1,y0,y1] Ausschnitt mit Kegelbildern + Geschwindigkeit
+    calibRegion: [330, 1690, 150, 420], // größerer Suchbereich fürs Einmessen
     // Kegel 1..9 (1 Vorderkegel … 9 Hinterkegel) + Licht "Bahn bereit"
     dots: {
       1: [[527,335],[492,318],[561,319],[456,301],[525,301],[593,301],[489,283],[558,284],[522,266],[597,347]],
@@ -24,7 +25,9 @@
     },
     speedBroken: [4], // Bahn 4 misst keine Geschwindigkeit (zeigt immer 0.0)
     // Score-Overlay: aktive Spieler stehen in den ersten zwei Zeilen, Bahn in Klammern
-    overlay: { rows: [[66,98],[104,136]], left: [0,195], right: [1850,2032] }
+    overlay: { rows: [[66,98],[104,136]], left: [0,195], right: [1850,2032] },
+    // Wurfzähler (Heim/Gast) im Overlay – ändert sich nur bei echten Würfen, nicht bei Probewürfen
+    counter: [[406,483,51,99],[1556,1632,51,99]], counterThreshold: 4
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = P;
   else (root.KegelProfiles = root.KegelProfiles || {})[P.id] = P;

@@ -36,7 +36,11 @@
   th { color:var(--muted); font-weight:500; font-size:12px; position:sticky; top:0; background:var(--panel); }
   td.num { font-variant-numeric:tabular-nums; } td.small { font-size:12px; color:var(--muted); }
   a { color:var(--acc); }
-  circle.down { fill:#ffffff; } circle.up { fill:#2c3954; stroke:#4a5a7a; }
+  circle.down { fill:#ffffff; } circle.up { fill:#2c3954; stroke:#4a5a7a; } circle.before { fill:#6b7a99; }
+  tr.probe td { opacity:.5; } .tag.p { background:#6b7a99; color:#fff; }
+  table.names input { width:100%; background:#0e1422; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
+  table.names td, table.names th { border:0; padding:4px; }
+  #total { margin:4px 0 14px; } .kpis { grid-template-columns:repeat(6,1fr); }
   .tag { background:var(--acc); color:#06231a; border-radius:4px; padding:1px 6px; font-size:11px; font-weight:600; }
   .tag.warn { background:var(--warn); }
   .tablewrap { max-height:640px; overflow:auto; }
@@ -47,7 +51,7 @@
 <body>
 <header>
   <h1>9pin<span>analyse</span></h1>
-  <p>Wurf-für-Wurf-Analyse aus Kegel-Livestreams: gefallene Kegel, Kegelbild, Neuner, Geschwindigkeit und Spieler.</p>
+  <p>Wurf-für-Wurf-Analyse aus Kegel-Livestreams: gefallene Kegel, Volle/Abräumen, Probewürfe, Neuner, Geschwindigkeit und Spieler.</p>
 </header>
 <main>
   <section class="panel">
@@ -55,7 +59,7 @@
       <label>Video (MP4/MOV, aus dem Livestream)<input type="file" id="file" accept="video/*"></label>
       <label>Bahnprofil<select id="profile"></select></label>
       <label>Tempo<select id="rate">
-        <option value="2">2× (genauer)</option><option value="4" selected>4×</option><option value="8">8× (schneller)</option>
+        <option value="2">2× (genauer)</option><option value="4" selected>4×</option><option value="8">8×</option><option value="16">16× (nur bei 360p/480p)</option>
       </select></label>
       <button id="start" disabled>Analyse starten</button>
       <button id="stop" class="sec" disabled>Stoppen</button>
@@ -72,14 +76,21 @@
     <div class="panel">
       <div class="row"><h2 style="margin:0">Spieler</h2>
         <div><button class="sec" id="csv">CSV herunterladen</button> <button class="sec" id="json">JSON</button></div></div>
-      <p class="hint">* Ø Geschwindigkeit nur von Bahnen mit funktionierender Messung.</p>
+      <div id="total"></div>
       <div class="grid" id="players"></div>
+      <p class="hint">Ø Geschwindigkeit nur ab 720p und nur von Bahnen mit funktionierender Messung. Probewürfe zählen nicht mit.</p>
+    </div>
+    <div class="panel">
+      <h2 style="margin-top:0">Spieler je Satz und Bahn</h2>
+      <p class="hint">Wird bei Videos ab 720p aus dem Overlay gelesen. Sonst hier eintragen – die Auswertung oben aktualisiert sich sofort.</p>
+      <div id="names"></div>
     </div>
     <div class="panel">
       <h2 style="margin-top:0">Alle Würfe</h2>
-      <p class="hint">Auf die Zeit klicken, um den Wurf im Video anzusehen. Kegelbild: weiß = gefallen.</p>
+      <div class="row"><p class="hint">Auf die Zeit klicken, um den Wurf im Video anzusehen. Kegelbild: weiß = in diesem Wurf gefallen, grau = vorher schon gefallen (Abräumen).</p>
+        <label style="flex-direction:row;align-items:center"><input type="checkbox" id="showProbe"> Probewürfe anzeigen</label></div>
       <div class="tablewrap"><table>
-        <thead><tr><th>Zeit</th><th>Bahn</th><th>Spieler</th><th>Wurf</th><th>Kegel</th><th>Kegelbild</th><th>Stehen geblieben</th><th>Geschw.</th><th></th></tr></thead>
+        <thead><tr><th>Zeit</th><th>Dg/Satz</th><th>Wurf</th><th>Phase</th><th>Bahn</th><th>Spieler</th><th>Kegel</th><th>Kegelbild</th><th>Stehen geblieben</th><th>Geschw.</th><th></th></tr></thead>
         <tbody id="tbody"></tbody>
       </table></div>
     </div>

@@ -1,5 +1,7 @@
 // 9pinanalyse – Auswertungskern (läuft im Browser und in Node)
-// Alle Koordinaten beziehen sich auf das Referenzbild des Bahnprofils (z. B. 2032x1148).
+// Profilkoordinaten beziehen sich auf das Referenzbild des Bahnprofils (z. B. 2032x1148).
+// Das Video wird in seiner eigenen Auflösung gelesen; eine Transformation (Einmessung) bildet
+// Referenz- auf Videokoordinaten ab.
 (function (root) {
   'use strict';
 
@@ -12,23 +14,64 @@
   const KEGEL = { 1: 'Vorderkegel', 2: 'halb links vorne', 3: 'halb rechts vorne', 4: 'linke Ecke', 5: 'König',
     6: 'rechte Ecke', 7: 'halb links hinten', 8: 'halb rechts hinten', 9: 'Hinterkegel' };
 
-  // img: {data (RGBA), width, height, x0, y0} – Ausschnitt mit Offset im Referenzbild
-  function px(img, x, y, c) { return img.data[((y - img.y0) * img.width + (x - img.x0)) * 4 + c]; }
-
-  function grayMean(img, x, y) {
-    let s = 0;
-    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
-      const r = px(img, x + dx, y + dy, 0), g = px(img, x + dx, y + dy, 1), b = px(img, x + dx, y + dy, 2);
-      s += 0.299 * r + 0.587 * g + 0.114 * b;
-    }
-    return s / 25;
+  // ---------- Transformation Referenz -> Video ----------
+  function makeT(prof, vw, vh, f = 1, dx = 0, dy = 0) {
+    return { sx: vw / prof.ref.w, sy: vh / prof.ref.h, f, dx, dy, cx: prof.ref.w / 2, cy: prof.ref.h / 4 };
+  }
+  function tx(T, x) { return ((x - T.cx) * T.f + T.cx + T.dx) * T.sx; }
+  function ty(T, y) { return ((y - T.cy) * T.f + T.cy + T.dy) * T.sy; }
+  function rect(T, r) {
+    return [Math.floor(tx(T, r[0])), Math.ceil(tx(T, r[1])), Math.floor(ty(T, r[2])), Math.ceil(ty(T, r[3]))];
   }
 
-  // Kegelbild einer Bahn: 9 Kegel + Licht "Bahn bereit"
-  function readDots(img, prof, lane) {
-    const pts = prof.dots[lane];
-    const v = pts.map(([x, y]) => grayMean(img, x, y));
-    return { lit: v.slice(0, 9).map(x => x > prof.litThreshold), ready: v[9] > prof.litThreshold };
+  // img: {data (RGBA), width, height, x0, y0} – Ausschnitt mit Offset in Videokoordinaten
+  function px(img, x, y, c) {
+    x = Math.min(Math.max(x, img.x0), img.x0 + img.width - 1); y = Math.min(Math.max(y, img.y0), img.y0 + img.height - 1);
+    return img.data[((y - img.y0) * img.width + (x - img.x0)) * 4 + c];
+  }
+  function gray(img, x, y) { return 0.299 * px(img, x, y, 0) + 0.587 * px(img, x, y, 1) + 0.114 * px(img, x, y, 2); }
+  function graySample(img, x, y, r) { // bilinear, gemittelt über Fenster mit Radius r (Videopixel)
+    let s = 0, n = 0;
+    for (let dy = -r; dy <= r + 1e-9; dy += 0.5) for (let dx = -r; dx <= r + 1e-9; dx += 0.5) {
+      const X = x + dx, Y = y + dy, ix = Math.floor(X), iy = Math.floor(Y), fx = X - ix, fy = Y - iy;
+      s += gray(img, ix, iy) * (1 - fx) * (1 - fy) + gray(img, ix + 1, iy) * fx * (1 - fy) +
+           gray(img, ix, iy + 1) * (1 - fx) * fy + gray(img, ix + 1, iy + 1) * fx * fy; n++;
+    }
+    return s / n;
+  }
+  function readDots(img, prof, T, lane) {
+    const r = Math.max(0.5, Math.round(4 * T.sx * T.f) / 2);
+    const v = prof.dots[lane].map(([x, y]) => graySample(img, tx(T, x), ty(T, y), r));
+    return { lit: v.slice(0, 9).map(x => x > prof.litThreshold), ready: v[9] > prof.litThreshold, v };
+  }
+
+  // ---------- Einmessen: Kegelbild-Lichter im Video finden ----------
+  // range: Float32Array (w*h) = Helligkeitsumfang (max-min) über viele Bilder für Ausschnitt reg {x0,y0,w,h}
+  function calibrate(range0, reg, prof, vw, vh) {
+    // glätten, damit das Maximum in der Lichtmitte liegt
+    const k = Math.max(3, 2 * Math.round(4 * vw / prof.ref.w) + 1);
+    const range = boxBlur(range0, reg.w, reg.h, k);
+    const val = (x, y) => {
+      const ix = Math.round(x) - reg.x0, iy = Math.round(y) - reg.y0;
+      if (ix < 0 || iy < 0 || ix >= reg.w || iy >= reg.h) return 0;
+      return range[iy * reg.w + ix];
+    };
+    const pts = []; for (const l of prof.lanes) for (const p of prof.dots[l]) pts.push(p);
+    const score = T0 => { let s = 0; for (const [x, y] of pts) s += val(tx(T0, x), ty(T0, y)); return s; };
+    const st = Math.max(1, prof.ref.w / vw); // ca. 1 Videopixel in Referenzeinheiten
+    let best = { score: -1 };
+    for (let f = 0.97; f <= 1.0301; f += 0.005)
+      for (let dy = -45; dy <= 45; dy += st) for (let dx = -45; dx <= 45; dx += st) {
+        const s = score(makeT(prof, vw, vh, f, dx, dy)); if (s > best.score) best = { score: s, f, dx, dy };
+      }
+    const b0 = best;
+    for (let f = b0.f - 0.005; f <= b0.f + 0.0051; f += 0.001)
+      for (let dy = b0.dy - st; dy <= b0.dy + st; dy += st / 4) for (let dx = b0.dx - st; dx <= b0.dx + st; dx += st / 4) {
+        const s = score(makeT(prof, vw, vh, f, dx, dy)); if (s > best.score) best = { score: s, f, dx, dy };
+      }
+    const T = makeT(prof, vw, vh, best.f, best.dx, best.dy);
+    T.quality = best.score / pts.length;
+    return T;
   }
 
   // ---------- Geschwindigkeits-Anzeige (7-Segment) ----------
@@ -52,7 +95,7 @@
     }
     return out;
   }
-  function minFilter(a, w, h, k) { // Rechteck-Erosion, Rand ignoriert
+  function minFilter(a, w, h, k) {
     const r = k >> 1, t = new Float32Array(w * h), o = new Float32Array(w * h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let m = Infinity;
       for (let i = Math.max(0, x - r); i <= Math.min(w - 1, x + r); i++) m = Math.min(m, a[y * w + i]); t[y * w + x] = m; }
@@ -73,22 +116,19 @@
     const s = Float32Array.from(a).sort(); const i = (s.length - 1) * p / 100, lo = Math.floor(i);
     return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (i - lo);
   }
-
-  // rgb: Float32Array (w*h*3, gemittelte Bilder) des Geschwindigkeitsfelds
   function binarize(rgb, w, h, shear = 0.2, up = 4, frac = 0.5) {
     const s = new Float32Array(w * h);
     for (let i = 0; i < w * h; i++) {
       const r = rgb[i * 3], g = rgb[i * 3 + 1], b = rgb[i * 3 + 2];
       let v = g;
-      if (r - g > 25) v = 0;
-      else if (b > g - 5 && r > g - 5) v *= 0.4;
+      if (r - g > 25) v = 0; else if (b > g - 5 && r > g - 5) v *= 0.4;
       s[i] = v;
     }
     const W = w * up, H = h * up;
-    let u = resizeCubic(s, w, h, up);
+    const u = resizeCubic(s, w, h, up);
     const bg = boxBlur(minFilter(u, W, H, 21), W, H, 21);
     for (let i = 0; i < u.length; i++) u[i] -= bg[i];
-    const d = new Float32Array(W * H); // Schrägstellung der Ziffern entzerren
+    const d = new Float32Array(W * H);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       let sx = x - shear * y + shear * H / 2; sx = Math.min(Math.max(sx, 0), W - 1);
       const ix = Math.floor(sx), fx = sx - ix, ix2 = Math.min(ix + 1, W - 1);
@@ -100,7 +140,6 @@
     for (let i = 0; i < d.length; i++) bin[i] = d[i] > frac * hi ? 1 : 0;
     return { bin, W, H };
   }
-
   function readSpeed(rgb, w, h, prof, lane) {
     const B = binarize(rgb, w, h);
     if (!B) return null;
@@ -123,52 +162,115 @@
     if (out.length < 2) return null;
     return parseFloat(out.slice(0, -1) + '.' + out.slice(-1));
   }
+  function speedPatch(img, prof, T, lane) { // Feld in Referenzgröße ausschneiden (bilinear)
+    const [X0, X1, Y0, Y1] = prof.speedField[lane], w = X1 - X0, h = Y1 - Y0, out = new Float32Array(w * h * 3);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const vx = tx(T, X0 + x + 0.5) - 0.5, vy = ty(T, Y0 + y + 0.5) - 0.5, ix = Math.floor(vx), iy = Math.floor(vy), fx = vx - ix, fy = vy - iy;
+      for (let c = 0; c < 3; c++)
+        out[(y * w + x) * 3 + c] = px(img, ix, iy, c) * (1 - fx) * (1 - fy) + px(img, ix + 1, iy, c) * fx * (1 - fy) +
+          px(img, ix, iy + 1, c) * (1 - fx) * fy + px(img, ix + 1, iy + 1, c) * fx * fy;
+    }
+    return { rgb: out, w, h };
+  }
 
   // ---------- Wurferkennung ----------
+  // Ein Wurf: Licht "Bahn bereit" geht aus, bis es wieder angeht (mind. minDur s).
+  // Gefallene Kegel = neu aufleuchtende Lichter. Beim Abräumen bleiben die schon gefallenen an.
   class Tracker {
-    constructor(prof) { this.prof = prof; this.cur = {}; this.throws = []; }
-    // t: Videozeit (s); dotsImg: Ausschnitt mit allen Kegelbildern; speedImg: Ausschnitt mit Geschwindigkeitsfeldern
-    step(t, dotsImg, speedImg, lanePlayer) {
-      const P = this.prof;
+    constructor(prof, T, opts = {}) {
+      this.prof = prof; this.T = T; this.cur = {}; this.raw = []; this.counter = [];
+      this.prevReady = {}; this.lastLit = {}; this.minDur = opts.minDur || 2.0;
+      this.speed = !!opts.speed; this.lastT = 0;
+    }
+    get count() { return this.raw.length; }
+    step(t, img, lanePlayer) {
+      const P = this.prof; this.lastT = t;
       for (const lane of P.lanes) {
-        const { lit, ready } = readDots(dotsImg, P, lane);
+        const { lit, ready } = readDots(img, P, this.T, lane);
+        const on = new Set(); lit.forEach((x, i) => { if (x) on.add(i); });
         let c = this.cur[lane];
-        if (!c && lit.some(Boolean) && !ready) {
-          c = this.cur[lane] = { bahn: lane, t, fall: [], blink: false, buckets: {} };
+        const prevReady = this.prevReady[lane] !== false;
+        if (!c) {
+          if (!ready && prevReady) {
+            c = this.cur[lane] = { bahn: lane, t, vor: new Set(this.lastLit[lane] || []), reset: false, blink: false,
+              max: new Set(), buckets: {}, spieler: lanePlayer ? lanePlayer(lane) : null };
+          } else this.lastLit[lane] = on;
         }
-        if (!c) continue;
-        if (ready) { this.finish(c, t, lanePlayer); delete this.cur[lane]; continue; }
-        const n = lit.filter(Boolean).length;
-        if (n === 9) c.blink = true;
-        if (n >= c.fall.length) c.fall = lit.map((x, i) => x ? i + 1 : 0).filter(Boolean);
-        const dt = t - c.t;
-        if (speedImg && dt >= 0.8 && dt < 10) { // Bilder für Geschwindigkeit in 0,4-s-Gruppen mitteln
-          const k = Math.floor((dt - 0.8) / 0.4), f = P.speedField[lane];
-          const w = f[1] - f[0], h = f[3] - f[2];
-          const b = c.buckets[k] || (c.buckets[k] = { sum: new Float32Array(w * h * 3), n: 0, w, h });
-          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let ch = 0; ch < 3; ch++)
-            b.sum[(y * w + x) * 3 + ch] += px(speedImg, f[0] + x, f[2] + y, ch);
-          b.n++;
+        if (c) {
+          if (on.size === 9) c.blink = true;
+          if (!c.blink && c.vor.size && [...c.vor].some(k => !on.has(k))) c.reset = true;
+          if (on.size < 9 && on.size >= c.max.size) c.max = on;
+          const dt = t - c.t;
+          if (this.speed && dt >= 0.8 && dt < 10) {
+            const k = Math.floor((dt - 0.8) / 0.4), p = speedPatch(img, P, this.T, lane);
+            const b = c.buckets[k] || (c.buckets[k] = { sum: new Float32Array(p.rgb.length), n: 0, w: p.w, h: p.h });
+            for (let i = 0; i < p.rgb.length; i++) b.sum[i] += p.rgb[i]; b.n++;
+          }
+          if (ready) {
+            if (t - c.t >= this.minDur) { c.ende = t; this.raw.push(c); }
+            delete this.cur[lane]; this.lastLit[lane] = on;
+          }
+        }
+        this.prevReady[lane] = ready;
+      }
+    }
+    counterSample(t, changed) { this.counter.push([t, changed]); }
+
+    end() {
+      for (const l in this.cur) { const c = this.cur[l]; if (this.lastT - c.t >= this.minDur) { c.ende = this.lastT; c.offen = true; this.raw.push(c); } }
+      this.cur = {};
+      const P = this.prof, out = [];
+      for (const c of this.raw) {
+        if (c.reset && !c.blink && [...c.max].every(k => c.vor.has(k))) c.reset = false; // Anzeige nur neu aufgebaut
+        const vor = c.reset ? new Set() : c.vor;
+        const after = c.blink ? new Set([0, 1, 2, 3, 4, 5, 6, 7, 8]) : (c.reset ? c.max : new Set([...c.max, ...vor]));
+        const neu = [...after].filter(k => !vor.has(k)).sort((a, b) => a - b);
+        let sp = null;
+        if (this.speed && !(P.speedBroken || []).includes(c.bahn)) {
+          const votes = {};
+          for (const k in c.buckets) { const b = c.buckets[k];
+            const v = readSpeed(b.sum.map(x => x / b.n), b.w, b.h, P, c.bahn);
+            if (v !== null && v > 15 && v < 60) votes[v] = (votes[v] || 0) + 1; }
+          let best = 0; for (const v in votes) if (votes[v] > best) { best = votes[v]; sp = parseFloat(v); }
+        }
+        out.push({ bahn: c.bahn, t: c.t, ende: c.ende, vorher: [...vor].map(k => k + 1).sort((a, b) => a - b), kegel: neu.map(k => k + 1),
+          anzahl: neu.length, neuner: neu.length === 9, geschw: sp,
+          spieler: c.spieler ? c.spieler.name : null, team: c.spieler ? c.spieler.team : null, vollstaendig: !c.offen });
+      }
+      out.sort((a, b) => a.t - b.t);
+      this.classify(out);
+      return out.filter(w => !w.ignorieren);
+    }
+
+    // Probewürfe: Wurfzähler im Overlay ändert sich nicht. Danach Durchgang / Satz / Wurf nummerieren.
+    classify(out) {
+      const C = this.counter, hasC = C.length > 5;
+      for (const w of out) w.probe = hasC ? !C.some(([t, ch]) => ch && t >= w.t - 2 && t <= w.ende + 30) : false;
+      for (const lane of this.prof.lanes) {
+        const L = out.filter(w => w.bahn === lane), p = L.map(w => w.probe);
+        L.forEach((w, i) => { let n = 0, m = 0; // Probewürfe kommen in Blöcken -> glätten
+          for (let j = Math.max(0, i - 2); j <= Math.min(L.length - 1, i + 2); j++) { m++; if (p[j]) n++; }
+          w.probe = n * 2 > m; });
+        // Bahn-Reset zwischen Probe und Spiel: 0 Kegel, lange "Wurf"-Dauer -> kein Wurf
+        L.forEach((w, i) => { if (!w.probe && i > 0 && L[i - 1].probe && w.anzahl === 0 && w.ende - w.t > 10) w.ignorieren = true; });
+        let dg = 0, k = 0, prevProbe = null;
+        for (const w of L) {
+          if (w.ignorieren) continue;
+          if (w.probe) {
+            if (prevProbe !== true) dg++;
+            w.durchgang = dg; w.satz = null; w.wurf = null; w.phase = 'Probe'; prevProbe = true; continue;
+          }
+          if (prevProbe === null) dg = 1;            // Video beginnt ohne Probewürfe
+          if (prevProbe === true) k = 0;            // Spielbeginn nach den Probewürfen
+          if (k >= 120) { dg++; k = 0; }           // neuer Durchgang ohne erkannte Probe
+          prevProbe = false; k++;
+          w.durchgang = dg; w.satz = Math.floor((k - 1) / 30) + 1; w.wurf = (k - 1) % 30 + 1;
+          w.phase = w.wurf <= 15 ? 'Volle' : 'Abräumen';
         }
       }
     }
-    finish(c, t, lanePlayer) {
-      if (c.blink) c.fall = [1, 2, 3, 4, 5, 6, 7, 8, 9];
-      const votes = {};
-      for (const k in c.buckets) { const b = c.buckets[k];
-        const avg = b.sum.map(v => v / b.n);
-        const v = readSpeed(avg, b.w, b.h, this.prof, c.bahn);
-        if (v !== null) votes[v] = (votes[v] || 0) + 1; }
-      let sp = null, best = 0; for (const v in votes) if (votes[v] > best) { best = votes[v]; sp = parseFloat(v); }
-      const pl = lanePlayer ? lanePlayer(c.bahn) : null;
-      this.throws.push({ bahn: c.bahn, t: c.t, ende: t, kegel: c.fall, anzahl: c.fall.length,
-        neuner: c.fall.length === 9, geschw: sp, spieler: pl ? pl.name : null, team: pl ? pl.team : null,
-        vollstaendig: t !== null });
-    }
-    end(lanePlayer) { for (const l in this.cur) this.finish(this.cur[l], null, lanePlayer); this.cur = {};
-      this.throws.sort((a, b) => a.t - b.t); return this.throws; }
   }
 
-  const api = { Tracker, readDots, readSpeed, binarize, KEGEL };
+  const api = { Tracker, readDots, readSpeed, binarize, calibrate, makeT, tx, ty, rect, KEGEL };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.KegelCore = api;
 })(typeof self !== 'undefined' ? self : this);
