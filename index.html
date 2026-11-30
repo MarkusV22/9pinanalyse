@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>9pinanalyse – Wurfanalyse aus Kegel-Livestreams</title>
+<style>
+  :root { --bg:#0e1422; --panel:#172033; --line:#26314a; --text:#e8edf7; --muted:#93a0b8; --acc:#3ecf8e; --warn:#f5a524; --red:#ff6347; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:22px 24px 8px; max-width:1200px; margin:auto; }
+  h1 { margin:0; font-size:24px; } h1 span { color:var(--acc); }
+  header p { margin:4px 0 0; color:var(--muted); }
+  main { max-width:1200px; margin:auto; padding:12px 24px 60px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:18px; }
+  .controls { display:flex; flex-wrap:wrap; gap:14px; align-items:end; }
+  label { display:flex; flex-direction:column; gap:5px; font-size:13px; color:var(--muted); }
+  select, input[type=file] { background:#0e1422; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; }
+  button { background:var(--acc); color:#06231a; border:0; border-radius:8px; padding:10px 18px; font:600 15px system-ui; cursor:pointer; }
+  button.sec { background:#26314a; color:var(--text); }
+  button:disabled { opacity:.4; cursor:default; }
+  #filename { color:var(--muted); font-size:13px; }
+  .progress { height:8px; background:#0e1422; border-radius:6px; overflow:hidden; margin:14px 0 8px; }
+  #bar { height:100%; width:0; background:var(--acc); transition:width .2s; }
+  #status { font-size:14px; } #status.err { color:var(--warn); }
+  video { width:100%; max-height:420px; background:#000; border-radius:8px; margin-top:12px; }
+  .chip { display:inline-block; background:#0e1422; border:1px solid var(--line); border-radius:20px; padding:4px 12px; margin:8px 8px 0 0; font-size:13px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; }
+  .card { background:#0e1422; border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card h3 { margin:0; font-size:17px; } .sub { color:var(--muted); font-size:13px; }
+  .kpis { display:grid; grid-template-columns:repeat(5,1fr); gap:4px; margin:12px 0; text-align:center; }
+  .kpis b { display:block; font-size:18px; } .kpis span { font-size:11px; color:var(--muted); }
+  .heat { display:flex; align-items:center; gap:10px; } .heat p { font-size:12px; color:var(--muted); margin:0; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:middle; }
+  th { color:var(--muted); font-weight:500; font-size:12px; position:sticky; top:0; background:var(--panel); }
+  td.num { font-variant-numeric:tabular-nums; } td.small { font-size:12px; color:var(--muted); }
+  a { color:var(--acc); }
+  circle.down { fill:#ffffff; } circle.up { fill:#2c3954; stroke:#4a5a7a; }
+  .tag { background:var(--acc); color:#06231a; border-radius:4px; padding:1px 6px; font-size:11px; font-weight:600; }
+  .tag.warn { background:var(--warn); }
+  .tablewrap { max-height:640px; overflow:auto; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+  .hint { color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>9pin<span>analyse</span></h1>
+  <p>Wurf-für-Wurf-Analyse aus Kegel-Livestreams: gefallene Kegel, Kegelbild, Neuner, Geschwindigkeit und Spieler.</p>
+</header>
+<main>
+  <section class="panel">
+    <div class="controls">
+      <label>Video (MP4/MOV, aus dem Livestream)<input type="file" id="file" accept="video/*"></label>
+      <label>Bahnprofil<select id="profile"></select></label>
+      <label>Tempo<select id="rate">
+        <option value="2">2× (genauer)</option><option value="4" selected>4×</option><option value="8">8× (schneller)</option>
+      </select></label>
+      <button id="start" disabled>Analyse starten</button>
+      <button id="stop" class="sec" disabled>Stoppen</button>
+    </div>
+    <div id="filename"></div>
+    <div class="progress"><div id="bar"></div></div>
+    <div id="status">Video auswählen. Es wird nichts hochgeladen – die Auswertung läuft komplett in deinem Browser.</div>
+    <div id="lanes"></div>
+    <video id="video" playsinline controls></video>
+    <p class="hint">Während der Analyse den Tab geöffnet und sichtbar lassen – im Hintergrund pausiert der Browser das Video.</p>
+  </section>
+
+  <section id="results" hidden>
+    <div class="panel">
+      <div class="row"><h2 style="margin:0">Spieler</h2>
+        <div><button class="sec" id="csv">CSV herunterladen</button> <button class="sec" id="json">JSON</button></div></div>
+      <p class="hint">* Ø Geschwindigkeit nur von Bahnen mit funktionierender Messung.</p>
+      <div class="grid" id="players"></div>
+    </div>
+    <div class="panel">
+      <h2 style="margin-top:0">Alle Würfe</h2>
+      <p class="hint">Auf die Zeit klicken, um den Wurf im Video anzusehen. Kegelbild: weiß = gefallen.</p>
+      <div class="tablewrap"><table>
+        <thead><tr><th>Zeit</th><th>Bahn</th><th>Spieler</th><th>Wurf</th><th>Kegel</th><th>Kegelbild</th><th>Stehen geblieben</th><th>Geschw.</th><th></th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table></div>
+    </div>
+  </section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script src="core.js"></script>
+<script src="profiles/neunkirchen.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
