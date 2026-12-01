@@ -30,6 +30,16 @@
     const [x0, x1, y0, y1] = clampRect(r), d = ctx.getImageData(x0, y0, x1 - x0, y1 - y0);
     return { data: d.data, width: x1 - x0, height: y1 - y0, x0, y0 };
   }
+  // Zeitangaben: "75", "1:15", "0:01:15" oder "1:02:30"
+  function parseTime(v) {
+    v = (v || '').trim().replace(',', '.'); if (!v) return null;
+    const p = v.split(':').map(Number); if (p.some(isNaN)) return NaN;
+    return p.reduce((s, x) => s * 60 + x, 0);
+  }
+  const hms = s => `${Math.floor(s / 3600)}:${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  $('#fromNow').addEventListener('click', () => { $('#from').value = hms(video.currentTime); });
+  $('#toNow').addEventListener('click', () => { $('#to').value = hms(video.currentTime); });
+  let RANGE = { from: 0, to: Infinity };
   const seek = t => new Promise(r => { video.addEventListener('seeked', r, { once: true }); video.currentTime = t; });
 
   // ---------- Einmessen ----------
@@ -38,9 +48,13 @@
     const cr = clampRect(KegelCore.rect(T0, prof.calibRegion));
     const reg = { x0: cr[0], y0: cr[2], w: cr[1] - cr[0], h: cr[3] - cr[2] };
     const mn = new Float32Array(reg.w * reg.h).fill(255), mx = new Float32Array(reg.w * reg.h);
-    const N = 80, span = Math.min(video.duration, 1800);
+    // Proben im gewählten Zeitraum (mind. 10 Minuten, damit genug Lichter wechseln)
+    let a = RANGE.from, b = Math.min(RANGE.to, video.duration);
+    if (b - a < 600) { const m = (a + b) / 2; a = Math.max(0, m - 300); b = Math.min(video.duration, a + 600); }
+    b = Math.min(b, a + 1800);
+    const N = 80;
     for (let i = 0; i < N && running; i++) {
-      await seek(span * (i + 0.5) / N);
+      await seek(a + (b - a) * (i + 0.5) / N);
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       const d = ctx.getImageData(reg.x0, reg.y0, reg.w, reg.h).data;
       for (let k = 0; k < reg.w * reg.h; k++) {
@@ -103,6 +117,10 @@
 
   async function start() {
     prof = KegelProfiles[profSel.value];
+    const f = parseTime($('#from').value), t2 = parseTime($('#to').value);
+    if (Number.isNaN(f) || Number.isNaN(t2)) { status('Zeitangabe nicht verstanden – bitte z. B. 0:45:00 oder 45:00 eingeben.', true); return; }
+    RANGE = { from: Math.max(0, f || 0), to: t2 == null ? Infinity : t2 };
+    if (RANGE.to <= RANGE.from + 30) { status('„Bis“ muss mindestens 30 Sekunden nach „Von“ liegen.', true); return; }
     if (video.readyState < 2) await new Promise(r => video.addEventListener('loadeddata', r, { once: true }));
     canvas.width = video.videoWidth; canvas.height = video.videoHeight; highRes = video.videoHeight >= 700;
     lanes = {}; results = []; names = {}; lastOv = null; lastOvT = -99; tracker = null;
@@ -113,7 +131,7 @@
     if (T.quality < 40) status('Achtung: Die Kegelbild-Anzeige wurde im Video nicht sicher gefunden – passt das Bahnprofil zu diesem Video?', true);
     tracker = new KegelCore.Tracker(prof, T, { speed: highRes });
     const R = clampRect(KegelCore.rect(T, prof.region)), CNT = prof.counter.map(r => clampRect(KegelCore.rect(T, r)));
-    await seek(0);
+    await seek(RANGE.from);
     video.playbackRate = +rateSel.value;
     let lastT = -1, busy = false, lastCheck = -99, lastCnt = -99, prevCnt = null;
     const onFrame = async (now, meta) => {
@@ -133,11 +151,12 @@
         }
         if (highRes && t - lastCheck >= 2) { lastCheck = t;
           if (overlayChanged(t)) { video.pause(); await readOverlay(); if (running) video.play(); } }
-        bar.style.width = (video.duration ? t / video.duration * 100 : 0).toFixed(1) + '%';
-        status(`Analysiere … ${fmt(t)} / ${fmt(video.duration)} · ${tracker.count} Würfe erkannt`);
+        const end = Math.min(RANGE.to, video.duration || Infinity);
+        bar.style.width = (isFinite(end) ? (t - RANGE.from) / (end - RANGE.from) * 100 : 0).toFixed(1) + '%';
+        status(`Analysiere … ${fmt(t)} / ${fmt(end)} · ${tracker.count} Würfe erkannt`);
         busy = false;
       }
-      if (video.ended) { if (running) { running = false; finish(); } return; }
+      if (video.ended || t >= RANGE.to) { if (running) { running = false; video.pause(); finish(); } return; }
       if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(onFrame); else setTimeout(() => onFrame(0, null), 30);
     };
     video.addEventListener('ended', () => { if (running) { running = false; finish(); } }, { once: true });
@@ -152,7 +171,8 @@
     for (const r of results) if (!r.probe && r.spieler) { const k = key(r); if (!names[k]) names[k] = { name: r.spieler, team: r.team }; }
     startBtn.disabled = false; stopBtn.disabled = true; bar.style.width = '100%';
     const g = results.filter(r => !r.probe);
-    status(`Fertig: ${g.length} Spielwürfe, ${results.length - g.length} Probewürfe erkannt.`);
+    const rng = RANGE.from > 0 || isFinite(RANGE.to) ? ` im Zeitraum ${hms(RANGE.from)}–${isFinite(RANGE.to) ? hms(Math.min(RANGE.to, video.duration)) : 'Ende'}` : '';
+    status(`Fertig: ${g.length} Spielwürfe, ${results.length - g.length} Probewürfe erkannt${rng}.`);
     render();
   }
 
@@ -189,7 +209,8 @@
     const combos = [...new Set(game.map(r => `${r.durchgang}-${r.satz}`))];
     $('#names').innerHTML = `<table class="names"><thead><tr><th>Durchgang / Satz</th>${prof.lanes.map(l => `<th>Bahn ${l}</th>`).join('')}</tr></thead><tbody>` +
       combos.map(c => { const [d, s] = c.split('-');
-        return `<tr><td>${d}. Durchgang · Satz ${s}</td>${prof.lanes.map(l => { const k = `${c}-${l}`;
+        const rel = game.some(r => r.satzRelativ && `${r.durchgang}-${r.satz}` === c);
+        return `<tr><td>${rel ? `${s}. Satz im Zeitraum` : `${d}. Durchgang · Satz ${s}`}</td>${prof.lanes.map(l => { const k = `${c}-${l}`;
           return `<td><input data-k="${k}" value="${names[k] ? names[k].name : ''}" placeholder="Spieler" list="namelist"></td>`; }).join('')}</tr>`; }).join('') +
       `</tbody></table><datalist id="namelist">${[...new Set(Object.values(names).map(n => n.name))].map(n => `<option value="${n}">`).join('')}</datalist>`;
     document.querySelectorAll('#names input').forEach(inp => inp.addEventListener('change', () => {
@@ -200,7 +221,7 @@
   }
   function renderStats() {
     const game = results.filter(r => !r.probe), by = {};
-    for (const r of game) (by[who(r) || `Bahn ${r.bahn} · D${r.durchgang} S${r.satz}`] ||= []).push(r);
+    for (const r of game) (by[who(r) || (r.satzRelativ ? `Bahn ${r.bahn} · Satz ${r.satz} im Zeitraum` : `Bahn ${r.bahn} · D${r.durchgang} S${r.satz}`)] ||= []).push(r);
     const t = stats(game);
     $('#total').innerHTML = `<b>${t.n}</b> Spielwürfe · <b>${t.ges}</b> Kegel (Volle ${t.volle} · Abräumen ${t.abr}) · <b>${t.fw}</b> Fehlwürfe · ${results.length - game.length} Probewürfe`;
     $('#players').innerHTML = Object.entries(by).map(([name, rs]) => { const s = stats(rs);
@@ -213,8 +234,8 @@
   function renderTable() {
     const showP = $('#showProbe').checked;
     $('#tbody').innerHTML = results.filter(r => showP || !r.probe).map(r => `<tr class="${r.probe ? 'probe' : ''}" data-t="${r.t}">
-      <td><a href="#" class="jump">${fmt(r.t)}</a></td><td>${r.probe ? '<span class="tag p">Probe</span>' : `${r.durchgang}/${r.satz}`}</td>
-      <td>${r.wurf || '–'}</td><td class="small">${r.phase}</td><td>${r.bahn}</td><td>${who(r) || '–'}</td>
+      <td><a href="#" class="jump">${fmt(r.t)}</a></td><td>${r.probe ? '<span class="tag p">Probe</span>' : r.satzRelativ ? `<span title="Satz im gewählten Zeitraum">Z${r.satz}</span>` : `${r.durchgang}/${r.satz}`}</td>
+      <td>${r.wurf ? (r.satzRelativ ? '≈' : '') + r.wurf : '–'}</td><td class="small">${r.phase}</td><td>${r.bahn}</td><td>${who(r) || '–'}</td>
       <td class="num">${r.anzahl}${r.neuner ? ' <span class="tag">Neuner</span>' : ''}${!r.probe && r.anzahl === 0 ? ' <span class="tag warn">FW</span>' : ''}</td>
       <td>${pinSvg(r)}</td>
       <td class="small">${[1,2,3,4,5,6,7,8,9].filter(k => !r.kegel.includes(k) && !r.vorher.includes(k)).map(k => KEGEL[k]).join(', ') || '–'}</td>

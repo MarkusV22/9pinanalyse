@@ -46,6 +46,8 @@
   .tablewrap { max-height:640px; overflow:auto; }
   .row { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
   .hint { color:var(--muted); font-size:13px; }
+  .tr { display:flex; gap:4px; } .tr input { background:#0e1422; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; width:96px; }
+  button.mini { padding:6px 10px; font-size:14px; }
 </style>
 </head>
 <body>
@@ -61,6 +63,8 @@
       <label>Tempo<select id="rate">
         <option value="2">2× (genauer)</option><option value="4" selected>4×</option><option value="8">8×</option><option value="16">16× (nur bei 360p/480p)</option>
       </select></label>
+      <label>Von (h:mm:ss)<span class="tr"><input id="from" placeholder="0:00:00" size="8"><button class="sec mini" id="fromNow" title="Aktuelle Videoposition übernehmen">⏱</button></span></label>
+      <label>Bis (h:mm:ss)<span class="tr"><input id="to" placeholder="Ende" size="8"><button class="sec mini" id="toNow" title="Aktuelle Videoposition übernehmen">⏱</button></span></label>
       <button id="start" disabled>Analyse starten</button>
       <button id="stop" class="sec" disabled>Stoppen</button>
     </div>
@@ -69,7 +73,8 @@
     <div id="status">Video auswählen. Es wird nichts hochgeladen – die Auswertung läuft komplett in deinem Browser.</div>
     <div id="lanes"></div>
     <video id="video" playsinline controls></video>
-    <p class="hint">Während der Analyse den Tab geöffnet und sichtbar lassen – im Hintergrund pausiert der Browser das Video.</p>
+    <p class="hint">Zeitraum: leer lassen für das ganze Video. Tipp: im Video zur Stelle spulen und ⏱ drücken. Beginnt der Zeitraum mitten im Satz, wird die Wurfnummer aus dem Kegelbild geschätzt (≈) – am genauesten, wenn er vor den Probewürfen beginnt.<br>
+    Während der Analyse den Tab geöffnet und sichtbar lassen – im Hintergrund pausiert der Browser das Video.</p>
   </section>
 
   <section id="results" hidden>
@@ -90,7 +95,7 @@
       <div class="row"><p class="hint">Auf die Zeit klicken, um den Wurf im Video anzusehen. Kegelbild: weiß = in diesem Wurf gefallen, grau = vorher schon gefallen (Abräumen).</p>
         <label style="flex-direction:row;align-items:center"><input type="checkbox" id="showProbe"> Probewürfe anzeigen</label></div>
       <div class="tablewrap"><table>
-        <thead><tr><th>Zeit</th><th>Dg/Satz</th><th>Wurf</th><th>Phase</th><th>Bahn</th><th>Spieler</th><th>Kegel</th><th>Kegelbild</th><th>Stehen geblieben</th><th>Geschw.</th><th></th></tr></thead>
+        <thead><tr><th>Zeit</th><th title="Durchgang/Satz – Z = Satz im gewählten Zeitraum">Dg/Satz</th><th>Wurf</th><th>Phase</th><th>Bahn</th><th>Spieler</th><th>Kegel</th><th>Kegelbild</th><th>Stehen geblieben</th><th>Geschw.</th><th></th></tr></thead>
         <tbody id="tbody"></tbody>
       </table></div>
     </div>

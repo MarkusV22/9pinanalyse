@@ -19,7 +19,8 @@ Die Web-App läuft komplett im Browser – das Video wird **nicht** hochgeladen.
 
 ## Benutzung
 1. Livestream-Aufnahme als MP4/MOV (H.264) speichern.
-2. Seite öffnen, Video wählen, Bahnprofil wählen, „Analyse starten“.
+2. Seite öffnen, Video wählen, Bahnprofil wählen, optional Zeitraum (Von/Bis, z. B. 0:30:00 bis 0:50:00) setzen, „Analyse starten“.
+   Mit ⏱ wird die aktuelle Videoposition übernommen. Beginnt der Zeitraum mitten im Satz, wird die Wurfnummer aus dem Kegelbild geschätzt (≈).
 3. Tab während der Analyse sichtbar lassen (4× Tempo: ein 2,5-Stunden-Spiel dauert ca. 40 Minuten).
 
 ## Bahnprofile

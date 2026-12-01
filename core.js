@@ -188,8 +188,9 @@
       for (const lane of P.lanes) {
         const { lit, ready } = readDots(img, P, this.T, lane);
         const on = new Set(); lit.forEach((x, i) => { if (x) on.add(i); });
+        if (this.prevReady[lane] === undefined) { this.prevReady[lane] = ready; this.lastLit[lane] = on; continue; }
         let c = this.cur[lane];
-        const prevReady = this.prevReady[lane] !== false;
+        const prevReady = this.prevReady[lane];
         if (!c) {
           if (!ready && prevReady) {
             c = this.cur[lane] = { bahn: lane, t, vor: new Set(this.lastLit[lane] || []), reset: false, blink: false,
@@ -222,6 +223,7 @@
       const P = this.prof, out = [];
       for (const c of this.raw) {
         if (c.reset && !c.blink && [...c.max].every(k => c.vor.has(k))) c.reset = false; // Anzeige nur neu aufgebaut
+        const art = c.vor.size === 0 ? '?' : (c.reset ? 'V' : 'A'); // V: Bild zurückgesetzt (Volle), A: stehen geblieben (Abräumen)
         const vor = c.reset ? new Set() : c.vor;
         const after = c.blink ? new Set([0, 1, 2, 3, 4, 5, 6, 7, 8]) : (c.reset ? c.max : new Set([...c.max, ...vor]));
         const neu = [...after].filter(k => !vor.has(k)).sort((a, b) => a - b);
@@ -235,7 +237,7 @@
         }
         out.push({ bahn: c.bahn, t: c.t, ende: c.ende, vorher: [...vor].map(k => k + 1).sort((a, b) => a - b), kegel: neu.map(k => k + 1),
           anzahl: neu.length, neuner: neu.length === 9, geschw: sp,
-          spieler: c.spieler ? c.spieler.name : null, team: c.spieler ? c.spieler.team : null, vollstaendig: !c.offen });
+          spieler: c.spieler ? c.spieler.name : null, team: c.spieler ? c.spieler.team : null, vollstaendig: !c.offen, art });
       }
       out.sort((a, b) => a.t - b.t);
       this.classify(out);
@@ -253,20 +255,54 @@
           w.probe = n * 2 > m; });
         // Bahn-Reset zwischen Probe und Spiel: 0 Kegel, lange "Wurf"-Dauer -> kein Wurf
         L.forEach((w, i) => { if (!w.probe && i > 0 && L[i - 1].probe && w.anzahl === 0 && w.ende - w.t > 10) w.ignorieren = true; });
-        let dg = 0, k = 0, prevProbe = null;
+        // Spielwürfe in zusammenhängende Blöcke (Durchgänge) teilen
+        const blocks = []; let cur = null, prevProbe = null;
         for (const w of L) {
           if (w.ignorieren) continue;
-          if (w.probe) {
-            if (prevProbe !== true) dg++;
-            w.durchgang = dg; w.satz = null; w.wurf = null; w.phase = 'Probe'; prevProbe = true; continue;
-          }
-          if (prevProbe === null) dg = 1;            // Video beginnt ohne Probewürfe
-          if (prevProbe === true) k = 0;            // Spielbeginn nach den Probewürfen
-          if (k >= 120) { dg++; k = 0; }           // neuer Durchgang ohne erkannte Probe
-          prevProbe = false; k++;
-          w.durchgang = dg; w.satz = Math.floor((k - 1) / 30) + 1; w.wurf = (k - 1) % 30 + 1;
-          w.phase = w.wurf <= 15 ? 'Volle' : 'Abräumen';
+          if (w.probe) { cur = null; prevProbe = true; continue; }
+          if (!cur) { cur = { nachProbe: prevProbe === true, w: [] }; blocks.push(cur); }
+          cur.w.push(w); prevProbe = false;
         }
+        let dg = 0;
+        for (const b of blocks) {
+          dg = Math.max(dg + 1, 1);
+          // Versatz o: Wurf i hat Satzposition (i+o) mod 30; Volle = 0..14, Abräumen = 15..29
+          // Satzposition je Wurf per Viterbi: normal +1; fehlender Wurf (+2) oder Fehlerkennung (+0) kosten extra.
+          // Hinweise: vorher gefallene Kegel noch an (A) => Abräumen, lange Pause => Satzwechsel.
+          const W = b.w, n = W.length, INF = 1e9;
+          const em = (w, i, pos) => {
+            let c = 0;
+            // Volle (Wurf 1–16): Bild ist vor dem Wurf leer. Abräumen (17–30): gefallene Kegel bleiben meist an.
+            if (w.art === 'A' && pos <= 15) c += 3;
+            if (w.art !== 'A' && pos >= 16) c += 0.6;
+            const gap = i > 0 ? w.t - W[i - 1].ende : 0;
+            if (gap > 90) c += pos === 0 ? -1 : 1.5;
+            return c;
+          };
+          let cost = new Array(30).fill(INF); const back = [];
+          for (let p = 0; p < 30; p++) cost[p] = (b.nachProbe ? (p === 0 ? 0 : INF) : (p === 0 ? 0 : 0.5)) + em(W[0], 0, p);
+          for (let i = 1; i < n; i++) {
+            const nc = new Array(30).fill(INF), bk = new Array(30).fill(0);
+            for (let p = 0; p < 30; p++) {
+              for (const [d, pen] of [[1, 0], [2, 3], [0, 3]]) {
+                const q = (p - d + 30) % 30, v = cost[q] + pen;
+                if (v < nc[p]) { nc[p] = v; bk[p] = q; }
+              }
+              nc[p] += em(W[i], i, p);
+            }
+            back.push(bk); cost = nc;
+          }
+          let p = cost.indexOf(Math.min(...cost)); const pos = new Array(n);
+          for (let i = n - 1; i >= 0; i--) { pos[i] = p; if (i > 0) p = back[i - 1][p]; }
+          let satz = 1, dgi = dg;
+          W.forEach((w, i) => {
+            if (i > 0 && pos[i] <= pos[i - 1] && !(pos[i] === pos[i - 1])) { satz++; if (satz > 4 && b.nachProbe) { satz = 1; dgi++; } }
+            w.durchgang = dgi; w.satz = satz; w.wurf = pos[i] + 1; w.phase = w.wurf <= 15 ? 'Volle' : 'Abräumen';
+            w.satzRelativ = !b.nachProbe; w.unsicher = i > 0 && pos[i] === pos[i - 1];
+          });
+          dg = b.w[b.w.length - 1].durchgang;
+        }
+        for (const w of L) if (w.probe) { w.durchgang = null; w.satz = null; w.wurf = null; w.phase = 'Probe'; }
       }
     }
   }
