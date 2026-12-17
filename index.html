@@ -6,7 +6,7 @@
 <title>9pinanalyse – Wurfanalyse aus Kegel-Livestreams</title>
 <style>
   :root { --bg:#0e1422; --panel:#172033; --line:#26314a; --text:#e8edf7; --muted:#93a0b8; --acc:#3ecf8e; --warn:#f5a524; --red:#ff6347; }
-  * { box-sizing:border-box; }
+  * { box-sizing:border-box; } [hidden] { display:none !important; }
   body { margin:0; font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
   header { padding:22px 24px 8px; max-width:1200px; margin:auto; }
   h1 { margin:0; font-size:24px; } h1 span { color:var(--acc); }
@@ -54,6 +54,20 @@
   #ytwrap { position:relative; width:100%; aspect-ratio:16/9; margin-top:12px; background:#000; border-radius:8px; overflow:hidden; }
   #ytwrap iframe, #yt { position:absolute; inset:0; width:100%; height:100%; border:0; }
   #ytshield { position:absolute; inset:0; cursor:wait; }
+  .live { border-top:1px solid var(--line); margin-top:14px; }
+  .stage { display:grid; grid-template-columns:1fr; gap:16px; align-items:start; }
+  body.running .stage { grid-template-columns:minmax(0,3fr) minmax(340px,2fr); }
+  body.running .live { border-top:0; margin-top:12px; }
+  body.running main { max-width:1700px; }
+  #liveView { width:100%; background:#000; border-radius:8px; }
+  .lanecards { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+  .lane { background:#0e1422; border:1px solid var(--line); border-radius:10px; padding:10px; display:flex; gap:10px; align-items:center; }
+  .lane.busy { border-color:var(--warn); } .lane.flash { border-color:var(--acc); box-shadow:0 0 0 2px var(--acc) inset; }
+  .lane h4 { margin:0; font-size:14px; } .lane .st { font-size:12px; color:var(--muted); } .lane .last { font-size:13px; margin-top:4px; }
+  .lane .last b { font-size:18px; }
+  .lg { display:inline-block; width:10px; height:10px; border-radius:50%; vertical-align:middle; }
+  .lg.on { background:#3ecf8e; } .lg.off { border:2px solid #ff6347; width:6px; height:6px; } .lg.rdy { background:#4aa3ff; }
+  #liveLog tr:first-child td { background:#1d2a44; }
 </style>
 </head>
 <body>
@@ -83,8 +97,23 @@
     <div class="progress"><div id="bar"></div></div>
     <div id="status">YouTube-Link einfügen und „Video laden“ drücken – oder eine Videodatei wählen.</div>
     <div id="lanes"></div>
-    <div id="ytwrap" hidden><div id="yt"></div><div id="ytshield" hidden></div></div>
-    <video id="video" playsinline controls hidden></video>
+    <div class="stage">
+      <div class="stage-main">
+        <div id="ytwrap" hidden><div id="yt"></div><div id="ytshield" hidden></div></div>
+        <video id="video" playsinline controls hidden></video>
+        <p class="hint" id="noScroll" hidden>Während der Analyse nicht wegscrollen und das Fenster nicht verkleinern – das Video muss sichtbar bleiben.</p>
+      </div>
+      <div id="live" class="live" hidden>
+      <div class="row"><h3 style="margin:14px 0 8px">Live-Erkennung</h3><span class="hint" id="liveInfo"></span></div>
+      <div>
+        <div><canvas id="liveView"></canvas>
+          <p class="hint">Was die App sieht: <span class="lg on"></span> Licht an (Kegel gefallen) · <span class="lg off"></span> Licht aus · <span class="lg rdy"></span> Bahn bereit</p></div>
+        <div id="liveLanes" class="lanecards"></div>
+      </div>
+      <h3 style="margin:14px 0 6px">Letzte Würfe <span class="hint">(vorläufig – Probewürfe, Satz und Wurfnummer werden am Ende bestimmt)</span></h3>
+      <div class="tablewrap" style="max-height:300px"><table><thead><tr><th>Zeit</th><th>Bahn</th><th>Spieler</th><th>Kegel</th><th>Kegelbild</th><th>Stehen geblieben</th><th>Geschw.</th></tr></thead><tbody id="liveLog"></tbody></table></div>
+    </div>
+    </div>
     <p class="hint" id="ytHint">So funktioniert es mit YouTube: Die App spielt das Video hier ab und liest es über die Tab-Freigabe von Chrome/Edge mit. Nach „Analyse starten“ fragt der Browser, ob er <b>diesen Tab teilen</b> darf – bitte „Teilen“ wählen. Es wird nichts hochgeladen oder gespeichert. YouTube erlaubt höchstens 2× Tempo; ein Durchgang (85 min) dauert also gut 40 Minuten. Bei Livestreams läuft die Analyse live mit. Für Geschwindigkeit und Spielernamen das Browserfenster groß machen (Video mind. 720p).</p>
     <p class="hint">Zeitraum: leer lassen für das ganze Video. Tipp: im Video zur Stelle spulen und ⏱ drücken. Beginnt der Zeitraum mitten im Satz, wird die Wurfnummer aus dem Kegelbild geschätzt (≈) – am genauesten, wenn er vor den Probewürfen beginnt.<br>
     Während der Analyse den Tab geöffnet und sichtbar lassen – im Hintergrund pausiert der Browser das Video.</p>

@@ -180,13 +180,14 @@
     constructor(prof, T, opts = {}) {
       this.prof = prof; this.T = T; this.cur = {}; this.raw = []; this.counter = [];
       this.prevReady = {}; this.lastLit = {}; this.minDur = opts.minDur || 2.0;
-      this.speed = !!opts.speed; this.lastT = 0;
+      this.speed = !!opts.speed; this.lastT = 0; this.live = {}; this.onThrow = opts.onThrow || null;
     }
     get count() { return this.raw.length; }
     step(t, img, lanePlayer) {
       const P = this.prof; this.lastT = t;
       for (const lane of P.lanes) {
         const { lit, ready } = readDots(img, P, this.T, lane);
+        this.live[lane] = { lit, ready, t, wurf: !!this.cur[lane] };
         const on = new Set(); lit.forEach((x, i) => { if (x) on.add(i); });
         if (this.prevReady[lane] === undefined) { this.prevReady[lane] = ready; this.lastLit[lane] = on; continue; }
         let c = this.cur[lane];
@@ -208,7 +209,7 @@
             for (let i = 0; i < p.rgb.length; i++) b.sum[i] += p.rgb[i]; b.n++;
           }
           if (ready) {
-            if (t - c.t >= this.minDur) { c.ende = t; this.raw.push(c); }
+            if (t - c.t >= this.minDur) { c.ende = t; this.raw.push(c); if (this.onThrow) this.onThrow(this.evalThrow(c)); }
             delete this.cur[lane]; this.lastLit[lane] = on;
           }
         }
@@ -217,28 +218,33 @@
     }
     counterSample(t, changed) { this.counter.push([t, changed]); }
 
+    // Ergebnis eines abgeschlossenen Wurfs berechnen
+    evalThrow(c) {
+      const P = this.prof;
+      if (c.reset && !c.blink && [...c.max].every(k => c.vor.has(k))) c.reset = false; // Anzeige nur neu aufgebaut
+      const art = c.vor.size === 0 ? '?' : (c.reset ? 'V' : 'A'); // V: Bild zurückgesetzt, A: gefallene bleiben (Abräumen)
+      const vor = c.reset ? new Set() : c.vor;
+      const after = c.blink ? new Set([0, 1, 2, 3, 4, 5, 6, 7, 8]) : (c.reset ? c.max : new Set([...c.max, ...vor]));
+      const neu = [...after].filter(k => !vor.has(k)).sort((a, b) => a - b);
+      let sp = null;
+      if (this.speed && !(P.speedBroken || []).includes(c.bahn)) {
+        const votes = {};
+        for (const k in c.buckets) { const b = c.buckets[k];
+          const v = readSpeed(b.sum.map(x => x / b.n), b.w, b.h, P, c.bahn);
+          if (v !== null && v > 15 && v < 60) votes[v] = (votes[v] || 0) + 1; }
+        let best = 0; for (const v in votes) if (votes[v] > best) { best = votes[v]; sp = parseFloat(v); }
+      }
+      c.buckets = null; // Speicher freigeben
+      return c.result = { bahn: c.bahn, t: c.t, ende: c.ende, vorher: [...vor].map(k => k + 1).sort((a, b) => a - b), kegel: neu.map(k => k + 1),
+        anzahl: neu.length, neuner: neu.length === 9, geschw: sp,
+        spieler: c.spieler ? c.spieler.name : null, team: c.spieler ? c.spieler.team : null, vollstaendig: !c.offen, art };
+    }
+
     end() {
       for (const l in this.cur) { const c = this.cur[l]; if (this.lastT - c.t >= this.minDur) { c.ende = this.lastT; c.offen = true; this.raw.push(c); } }
       this.cur = {};
-      const P = this.prof, out = [];
-      for (const c of this.raw) {
-        if (c.reset && !c.blink && [...c.max].every(k => c.vor.has(k))) c.reset = false; // Anzeige nur neu aufgebaut
-        const art = c.vor.size === 0 ? '?' : (c.reset ? 'V' : 'A'); // V: Bild zurückgesetzt (Volle), A: stehen geblieben (Abräumen)
-        const vor = c.reset ? new Set() : c.vor;
-        const after = c.blink ? new Set([0, 1, 2, 3, 4, 5, 6, 7, 8]) : (c.reset ? c.max : new Set([...c.max, ...vor]));
-        const neu = [...after].filter(k => !vor.has(k)).sort((a, b) => a - b);
-        let sp = null;
-        if (this.speed && !(P.speedBroken || []).includes(c.bahn)) {
-          const votes = {};
-          for (const k in c.buckets) { const b = c.buckets[k];
-            const v = readSpeed(b.sum.map(x => x / b.n), b.w, b.h, P, c.bahn);
-            if (v !== null && v > 15 && v < 60) votes[v] = (votes[v] || 0) + 1; }
-          let best = 0; for (const v in votes) if (votes[v] > best) { best = votes[v]; sp = parseFloat(v); }
-        }
-        out.push({ bahn: c.bahn, t: c.t, ende: c.ende, vorher: [...vor].map(k => k + 1).sort((a, b) => a - b), kegel: neu.map(k => k + 1),
-          anzahl: neu.length, neuner: neu.length === 9, geschw: sp,
-          spieler: c.spieler ? c.spieler.name : null, team: c.spieler ? c.spieler.team : null, vollstaendig: !c.offen, art });
-      }
+      const out = [];
+      for (const c of this.raw) out.push(c.result || this.evalThrow(c));
       out.sort((a, b) => a.t - b.t);
       this.classify(out);
       return out.filter(w => !w.ignorieren);

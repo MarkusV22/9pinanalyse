@@ -43,7 +43,7 @@
   // ---------- Quelle: YouTube (eingebettet, über Tab-Freigabe gelesen) ----------
   let ytPlayer = null, ytReady = null;
   const cap = document.createElement('video'); cap.muted = true; cap.playsInline = true;
-  let capStream = null, capCrop = null, capRect = null; // capRect: Videobereich im übertragenen Bild [x,y,w,h]
+  let capStream = null, capCrop = null, capRel = null; // capRel: Videobereich relativ zum Player [fx,fy,fw,fh]
   function ytId(u) {
     u = (u || '').trim();
     const m = u.match(/(?:youtu\.be\/|v=|\/live\/|\/embed\/|\/shorts\/)([A-Za-z0-9_-]{11})/) || u.match(/^([A-Za-z0-9_-]{11})$/);
@@ -94,8 +94,6 @@
     cap.srcObject = capStream; await cap.play();
     for (let i = 0; i < 50 && !cap.videoWidth; i++) await sleep(100);
     if (!cap.videoWidth) throw new Error('Kein Bild von der Tab-Freigabe erhalten.');
-    await sleep(500);
-    capRect = findContent();
   }
   // Schwarze Ränder abschneiden: Bereich suchen, in dem wirklich Video zu sehen ist
   function findContent() {
@@ -108,7 +106,11 @@
     let y0 = 0, y1 = H - 1, x0 = 0, x1 = W - 1;
     while (y0 < H / 3 && !rowOk(y0)) y0++; while (y1 > H * 2 / 3 && !rowOk(y1)) y1--;
     while (x0 < W / 3 && !colOk(x0)) x0++; while (x1 > W * 2 / 3 && !colOk(x1)) x1--;
-    return [base[0] + x0 * base[2] / W, base[1] + y0 * base[3] / H, (x1 - x0 + 1) * base[2] / W, (y1 - y0 + 1) * base[3] / H];
+    return [x0 / W, y0 / H, (x1 - x0 + 1) / W, (y1 - y0 + 1) / H];
+  }
+  function capRect() { // aktueller Videobereich im übertragenen Bild – folgt dem Player, falls sich die Seite verschiebt
+    const b = capCrop === 'manual' ? manualRect() : [0, 0, cap.videoWidth, cap.videoHeight];
+    return [b[0] + capRel[0] * b[2], b[1] + capRel[1] * b[3], capRel[2] * b[2], capRel[3] * b[3]];
   }
   function manualRect() { // Ausschnitt des Players im freigegebenen Tab (ohne Region Capture)
     const r = $('#ytwrap').getBoundingClientRect(), s = cap.videoWidth / window.innerWidth;
@@ -116,8 +118,8 @@
   }
   const ytSource = {
     kind: 'yt',
-    get width() { return Math.round(capRect[2]); },
-    get height() { return Math.round(capRect[3]); },
+    get width() { return Math.round(capRect()[2]); },
+    get height() { return Math.round(capRect()[3]); },
     get duration() { return ytPlayer ? ytPlayer.getDuration() : NaN; },
     get live() { const d = ytPlayer && ytPlayer.getVideoData ? ytPlayer.getVideoData() : {}; return !!d.isLive; },
     time() { return ytPlayer.getCurrentTime(); },
@@ -134,7 +136,7 @@
     play(rate) { ytPlayer.setPlaybackRate(Math.min(2, rate)); ytPlayer.playVideo(); },
     pause() { ytPlayer.pauseVideo(); },
     ended() { return ytPlayer.getPlayerState() === 0; },
-    draw(ctx) { const [x, y, w, h] = capRect; ctx.drawImage(cap, x, y, w, h, 0, 0, ctx.canvas.width, ctx.canvas.height); },
+    draw(ctx) { const [x, y, w, h] = capRect(); ctx.drawImage(cap, x, y, w, h, 0, 0, ctx.canvas.width, ctx.canvas.height); },
     onFrame(cb) { if ('requestVideoFrameCallback' in cap) cap.requestVideoFrameCallback(cb); else setTimeout(cb, 33); },
     stop() { if (capStream) capStream.getTracks().forEach(t => t.stop()); capStream = null; $('#ytshield').hidden = true; }
   };
@@ -177,6 +179,7 @@
     return { data: d.data, width: x1 - x0, height: y1 - y0, x0, y0 };
   }
   let RANGE = { from: 0, to: Infinity };
+  let liveList = [], liveFlash = {}, liveLast = 0, liveDirty = false, liveSig = '', liveLogN = -1;
   window.__9pin = { canvas, get T() { return T; } }; // zur Fehlersuche
 
   // ---------- Einmessen ----------
@@ -281,10 +284,15 @@
     src = mode === 'yt' ? ytSource : fileSource;
     lanes = {}; results = []; names = {}; lastOv = null; lastOvT = -99; tracker = null;
     $('#results').hidden = true; startBtn.disabled = true; stopBtn.disabled = false; running = true;
+    if (src.kind === 'yt') await startCapture();   // sofort nach dem Klick – der Browser verlangt das
+    document.body.classList.add('running'); $('#live').hidden = false; $('#noScroll').hidden = false;
+    liveList = []; liveSig = ''; liveLogN = -1; $('#liveLog').innerHTML = ''; $('#liveLanes').innerHTML = '';
+    (src.kind === 'yt' ? $('#ytwrap') : video).scrollIntoView({ block: 'start' });
+    await sleep(300);
     await src.ready();
     if (src.kind === 'yt') {
       $('#ytshield').hidden = false;               // keine Maus-Einblendungen im Player während der Analyse
-      await startCapture();
+      await sleep(600); capRel = findContent();    // Videobereich nach dem Umbau der Seite bestimmen
       if (src.live) RANGE = { from: 0, to: Infinity };
     } else { video.pause(); video.playbackRate = 1; }
     canvas.width = src.width; canvas.height = src.height; highRes = canvas.height >= 700;
@@ -293,7 +301,9 @@
     T = await calibrateVideo();
     if (!running) return;
     if (T.quality < 40) status('Achtung: Die Kegelbild-Anzeige wurde im Video nicht sicher gefunden – passt das Bahnprofil zu diesem Video?', true);
-    tracker = new KegelCore.Tracker(prof, T, { speed: highRes });
+    liveList = []; liveFlash = {};
+    tracker = new KegelCore.Tracker(prof, T, { speed: highRes, onThrow: w => {
+      liveList.unshift(w); if (liveList.length > 40) liveList.pop(); liveFlash[w.bahn] = performance.now(); liveDirty = true; } });
     const R = clampRect(KegelCore.rect(T, prof.region)), CNT = prof.counter.map(r => clampRect(KegelCore.rect(T, r)));
     if (!src.live) await src.seek(RANGE.from);
     src.play(+rateSel.value);
@@ -305,6 +315,7 @@
         lastT = t; busy = true;
         src.draw(ctx);
         tracker.step(t, grab(R), l => lanes[l]);
+        if (performance.now() - liveLast > 300 || liveDirty) renderLive(R, t);
         if (t - lastCnt >= 2) { // Wurfzähler im Overlay: Änderung = echter Wurf (bei Probewürfen bleibt er stehen)
           lastCnt = t;
           const cur = CNT.map(r => grab(r).data);
@@ -328,7 +339,7 @@
   }
 
   function finish() {
-    startBtn.disabled = false; stopBtn.disabled = true;
+    startBtn.disabled = false; stopBtn.disabled = true; $('#noScroll').hidden = true; document.body.classList.remove('running');
     if (!tracker) return;
     results = tracker.end();
     for (const r of results) if (!r.probe && r.spieler) { const k = key(r); if (!names[k]) names[k] = { name: r.spieler, team: r.team }; }
@@ -337,6 +348,51 @@
     const rng = RANGE.from > 0 || isFinite(RANGE.to) ? ` im Zeitraum ${hms(RANGE.from)}–${isFinite(RANGE.to) ? hms(Math.min(RANGE.to, src.duration || RANGE.to)) : 'Ende'}` : '';
     status(`Fertig: ${g.length} Spielwürfe, ${results.length - g.length} Probewürfe erkannt${rng}.`);
     render();
+  }
+
+  // ---------- Live-Ansicht während der Analyse ----------
+  const liveView = $('#liveView'), lctx = liveView.getContext('2d');
+  function renderLive(R, t) {
+    liveLast = performance.now(); const dirty = liveDirty; liveDirty = false;
+    if (document.hidden) return;
+    const [x0, x1, y0, y1] = R, w = x1 - x0, h = y1 - y0, W = 700, s = W / w;
+    if (liveView.width !== W) { liveView.width = W; liveView.height = Math.round(h * s); }
+    lctx.imageSmoothingQuality = 'high';
+    lctx.drawImage(canvas, x0, y0, w, h, 0, 0, liveView.width, liveView.height);
+    const rad = Math.max(5, 9 * T.sx * T.f * s);
+    for (const l of prof.lanes) {
+      const st = tracker.live[l]; if (!st) continue;
+      prof.dots[l].forEach(([X, Y], i) => {
+        const px = (KegelCore.tx(T, X) - x0) * s, py = (KegelCore.ty(T, Y) - y0) * s;
+        lctx.beginPath(); lctx.arc(px, py, rad, 0, Math.PI * 2);
+        if (i === 9) { lctx.lineWidth = 2; lctx.strokeStyle = st.ready ? '#4aa3ff' : '#4aa3ff55'; if (st.ready) { lctx.fillStyle = '#4aa3ff99'; lctx.fill(); } lctx.stroke(); }
+        else if (st.lit[i]) { lctx.fillStyle = 'rgba(62,207,142,.55)'; lctx.fill(); lctx.lineWidth = 2; lctx.strokeStyle = '#3ecf8e'; lctx.stroke(); }
+        else { lctx.lineWidth = 2; lctx.strokeStyle = 'rgba(255,99,71,.9)'; lctx.stroke(); }
+      });
+      const cx = (KegelCore.tx(T, prof.dots[l][8][0]) - x0) * s, cy = (KegelCore.ty(T, prof.dots[l][8][1]) - y0) * s - rad * 2.2;
+      lctx.font = 'bold 16px system-ui'; lctx.fillStyle = '#fff'; lctx.textAlign = 'center'; lctx.fillText('Bahn ' + l, cx, Math.max(16, cy));
+    }
+    const now = performance.now();
+    $('#liveInfo').textContent = `Videozeit ${fmt(t)} · ${tracker.count} Würfe erkannt`;
+    // Bahnkarten nur neu aufbauen, wenn sich ein Zustand geändert hat
+    const sig = prof.lanes.map(l => { const st = tracker.live[l] || { lit: [], ready: true };
+      return st.lit.map(Number).join('') + (st.ready ? 'r' : 'w') + (now - (liveFlash[l] || 0) < 1500 ? 'f' : ''); }).join('|') + tracker.count;
+    if (sig !== liveSig) { liveSig = sig;
+    $('#liveLanes').innerHTML = prof.lanes.map(l => {
+      const st = tracker.live[l] || { lit: [], ready: true }, last = liveList.find(w => w.bahn === l);
+      const cur = { kegel: st.lit.map((x, i) => x ? i + 1 : 0).filter(Boolean), vorher: [] };
+      const cls = now - (liveFlash[l] || 0) < 1500 ? 'flash' : (!st.ready ? 'busy' : '');
+      const n = tracker.raw.filter(c => c.bahn === l).length, kg = tracker.raw.filter(c => c.bahn === l && c.result).reduce((a, c) => a + c.result.anzahl, 0);
+      return `<div class="lane ${cls}">${pinSvg(cur, 54)}<div><h4>Bahn ${l}${lanes[l] ? ' · ' + lanes[l].name : ''}</h4>
+        <div class="st">${st.ready ? 'bereit' : 'Wurf läuft …'} · ${n} Würfe · ${kg} Kegel</div>
+        <div class="last">${last ? `Letzter Wurf: <b>${last.anzahl}</b>${last.neuner ? ' <span class="tag">Neuner</span>' : ''}${last.anzahl === 0 ? ' <span class="tag warn">0</span>' : ''} <span class="st">${fmt(last.t)}</span>` : '<span class="st">noch kein Wurf</span>'}</div></div></div>`;
+    }).join(''); }
+    if (!dirty && liveLogN === liveList.length) return;
+    liveLogN = liveList.length;
+    $('#liveLog').innerHTML = liveList.map(w => `<tr><td>${fmt(w.t)}</td><td>${w.bahn}</td><td>${w.spieler || '–'}</td>
+      <td class="num">${w.anzahl}${w.neuner ? ' <span class="tag">Neuner</span>' : ''}</td><td>${pinSvg(w, 40)}</td>
+      <td class="small">${[1,2,3,4,5,6,7,8,9].filter(k => !w.kegel.includes(k) && !w.vorher.includes(k)).map(k => KEGEL[k]).join(', ') || '–'}</td>
+      <td class="num">${w.geschw ? dec(w.geschw) : '–'}</td></tr>`).join('');
   }
 
   // ---------- Darstellung ----------
