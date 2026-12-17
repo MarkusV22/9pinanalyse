@@ -1,4 +1,5 @@
 // 9pinanalyse – Oberfläche und Videoverarbeitung im Browser
+// Quellen: YouTube-Link (eingebettet + Tab-Freigabe) oder lokale Videodatei.
 (function () {
   'use strict';
   const $ = s => document.querySelector(s);
@@ -6,13 +7,156 @@
   const rateSel = $('#rate'), profSel = $('#profile'), statusEl = $('#status'), bar = $('#bar');
   const KEGEL = KegelCore.KEGEL;
   let prof = null, T = null, running = false, tracker = null, lanes = {}, results = [], names = {};
-  let ocrWorker = null, lastOv = null, lastOvT = -99, highRes = false;
+  let ocrWorker = null, lastOv = null, lastOvT = -99, highRes = false, src = null, mode = 'yt';
 
   for (const id in KegelProfiles) profSel.add(new Option(KegelProfiles[id].name, id));
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  function status(t, err) { statusEl.textContent = t; statusEl.className = err ? 'err' : ''; }
+  const fmt = s => isFinite(s) ? `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}` : '–';
+  const hms = s => `${Math.floor(s / 3600)}:${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  function parseTime(v) { // "75", "1:15", "0:01:15", "1:02:30"
+    v = (v || '').trim().replace(',', '.'); if (!v) return null;
+    const p = v.split(':').map(Number); if (p.some(isNaN)) return NaN;
+    return p.reduce((s, x) => s * 60 + x, 0);
+  }
+  function setRates(list, def) {
+    rateSel.innerHTML = ''; for (const [v, l] of list) rateSel.add(new Option(l, v));
+    rateSel.value = String(def);
+  }
+
+  // ---------- Quelle: Videodatei ----------
+  const fileSource = {
+    kind: 'file',
+    get width() { return video.videoWidth; }, get height() { return video.videoHeight; },
+    get duration() { return video.duration; }, get live() { return false; },
+    time() { return video.currentTime; },
+    async ready() { if (video.readyState < 2) await new Promise(r => video.addEventListener('loadeddata', r, { once: true })); },
+    seek(t) { return new Promise(r => { video.addEventListener('seeked', r, { once: true }); video.currentTime = t; }); },
+    play(rate) { video.playbackRate = rate; return video.play(); },
+    pause() { video.pause(); },
+    ended() { return video.ended; },
+    draw(ctx) { ctx.drawImage(video, 0, 0, ctx.canvas.width, ctx.canvas.height); },
+    onFrame(cb) { if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(cb); else setTimeout(cb, 30); },
+    stop() {}
+  };
+
+  // ---------- Quelle: YouTube (eingebettet, über Tab-Freigabe gelesen) ----------
+  let ytPlayer = null, ytReady = null;
+  const cap = document.createElement('video'); cap.muted = true; cap.playsInline = true;
+  let capStream = null, capCrop = null, capRect = null; // capRect: Videobereich im übertragenen Bild [x,y,w,h]
+  function ytId(u) {
+    u = (u || '').trim();
+    const m = u.match(/(?:youtu\.be\/|v=|\/live\/|\/embed\/|\/shorts\/)([A-Za-z0-9_-]{11})/) || u.match(/^([A-Za-z0-9_-]{11})$/);
+    return m ? m[1] : null;
+  }
+  function ytStart(u) { const m = (u || '').match(/[?&#]t=(\d+h)?(\d+m)?(\d+)s?/); if (!m) return null;
+    return (parseInt(m[1]) || 0) * 3600 + (parseInt(m[2]) || 0) * 60 + (parseInt(m[3]) || 0); }
+  function apiReady() {
+    return new Promise(r => { if (window.YT && YT.Player) return r();
+      const prev = window.onYouTubeIframeAPIReady; window.onYouTubeIframeAPIReady = () => { prev && prev(); r(); }; });
+  }
+  async function loadYouTube() {
+    const id = ytId($('#ytUrl').value);
+    if (!id) { status('Das sieht nicht nach einem YouTube-Link aus. Beispiel: https://www.youtube.com/watch?v=…', true); return; }
+    status('YouTube wird geladen …');
+    await apiReady();
+    $('#ytwrap').hidden = false;
+    if (ytPlayer) { ytPlayer.destroy(); ytPlayer = null; $('#ytwrap').insertAdjacentHTML('afterbegin', '<div id="yt"></div>'); }
+    ytReady = new Promise(res => {
+      ytPlayer = new YT.Player('yt', {
+        videoId: id, width: '100%', height: '100%',
+        playerVars: { controls: 1, rel: 0, modestbranding: 1, iv_load_policy: 3, playsinline: 1, fs: 0, disablekb: 1 },
+        events: { onReady: () => { ytPlayer.mute(); res(); },
+          onError: e => status(`YouTube meldet Fehler ${e.data} – ist das Video öffentlich und darf eingebettet werden?`, true) }
+      });
+    });
+    await ytReady;
+    const st = ytStart($('#ytUrl').value); if (st && !$('#from').value) $('#from').value = hms(st);
+    const d = ytPlayer.getVideoData ? ytPlayer.getVideoData() : {};
+    $('#filename').textContent = (d.title || 'YouTube-Video') + (ytSource.live ? ' · Livestream' : ` · ${hms(ytPlayer.getDuration() || 0)}`);
+    startBtn.disabled = false;
+    status('Video geladen. Zeitraum wählen (optional) und „Analyse starten“ drücken.');
+  }
+  async function startCapture() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia)
+      throw new Error('Dieser Browser kann keinen Tab freigeben. Bitte Chrome oder Edge am Computer verwenden.');
+    status('Bitte im Browser-Dialog „Diesen Tab teilen“ bestätigen …');
+    capStream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 30 }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false,
+      preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'exclude'
+    });
+    const track = capStream.getVideoTracks()[0];
+    track.addEventListener('ended', () => { if (running) { status('Tab-Freigabe wurde beendet – Analyse gestoppt.', true); stopRun(); } });
+    capCrop = null;
+    if (window.CropTarget && track.cropTo) { // nur den Videobereich übertragen
+      try { await track.cropTo(await CropTarget.fromElement($('#ytwrap'))); } catch (e) { capCrop = 'manual'; }
+    } else capCrop = 'manual';
+    cap.srcObject = capStream; await cap.play();
+    for (let i = 0; i < 50 && !cap.videoWidth; i++) await sleep(100);
+    if (!cap.videoWidth) throw new Error('Kein Bild von der Tab-Freigabe erhalten.');
+    await sleep(500);
+    capRect = findContent();
+  }
+  // Schwarze Ränder abschneiden: Bereich suchen, in dem wirklich Video zu sehen ist
+  function findContent() {
+    const base = capCrop === 'manual' ? manualRect() : [0, 0, cap.videoWidth, cap.videoHeight];
+    const W = Math.round(base[2]), H = Math.round(base[3]), c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(cap, base[0], base[1], base[2], base[3], 0, 0, W, H);
+    const d = g.getImageData(0, 0, W, H).data, bright = (x, y) => { const i = (y * W + x) * 4; return Math.max(d[i], d[i + 1], d[i + 2]) > 30; };
+    const rowOk = y => { let n = 0; for (let x = 0; x < W; x += 4) if (bright(x, y)) n++; return n > W / 4 * 0.05; };
+    const colOk = x => { let n = 0; for (let y = 0; y < H; y += 4) if (bright(x, y)) n++; return n > H / 4 * 0.05; };
+    let y0 = 0, y1 = H - 1, x0 = 0, x1 = W - 1;
+    while (y0 < H / 3 && !rowOk(y0)) y0++; while (y1 > H * 2 / 3 && !rowOk(y1)) y1--;
+    while (x0 < W / 3 && !colOk(x0)) x0++; while (x1 > W * 2 / 3 && !colOk(x1)) x1--;
+    return [base[0] + x0 * base[2] / W, base[1] + y0 * base[3] / H, (x1 - x0 + 1) * base[2] / W, (y1 - y0 + 1) * base[3] / H];
+  }
+  function manualRect() { // Ausschnitt des Players im freigegebenen Tab (ohne Region Capture)
+    const r = $('#ytwrap').getBoundingClientRect(), s = cap.videoWidth / window.innerWidth;
+    return [r.left * s, r.top * s, r.width * s, r.height * s];
+  }
+  const ytSource = {
+    kind: 'yt',
+    get width() { return Math.round(capRect[2]); },
+    get height() { return Math.round(capRect[3]); },
+    get duration() { return ytPlayer ? ytPlayer.getDuration() : NaN; },
+    get live() { const d = ytPlayer && ytPlayer.getVideoData ? ytPlayer.getVideoData() : {}; return !!d.isLive; },
+    time() { return ytPlayer.getCurrentTime(); },
+    async ready() { await ytReady; },
+    async seek(t) { // im Abspielen springen (pausiert zeigt YouTube Einblendungen)
+      ytPlayer.seekTo(t, true); ytPlayer.playVideo();
+      let last = -1;
+      for (let i = 0; i < 80; i++) { await sleep(100);
+        const c = ytPlayer.getCurrentTime();
+        if (ytPlayer.getPlayerState() === 1 && Math.abs(c - t) < 5 && last >= 0 && c > last) break; // läuft wieder an der neuen Stelle
+        last = c; }
+      await new Promise(r => this.onFrame(() => r()));
+    },
+    play(rate) { ytPlayer.setPlaybackRate(Math.min(2, rate)); ytPlayer.playVideo(); },
+    pause() { ytPlayer.pauseVideo(); },
+    ended() { return ytPlayer.getPlayerState() === 0; },
+    draw(ctx) { const [x, y, w, h] = capRect; ctx.drawImage(cap, x, y, w, h, 0, 0, ctx.canvas.width, ctx.canvas.height); },
+    onFrame(cb) { if ('requestVideoFrameCallback' in cap) cap.requestVideoFrameCallback(cb); else setTimeout(cb, 33); },
+    stop() { if (capStream) capStream.getTracks().forEach(t => t.stop()); capStream = null; $('#ytshield').hidden = true; }
+  };
+
+  // ---------- Umschalten YouTube / Datei ----------
+  function setMode(m) {
+    mode = m;
+    document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.src === m));
+    $('#srcYt').hidden = m !== 'yt'; $('#srcFile').hidden = m !== 'file';
+    $('#ytwrap').hidden = m !== 'yt' || !ytPlayer; video.hidden = m !== 'file' || !video.src; $('#ytHint').hidden = m !== 'yt';
+    if (m === 'yt') setRates([[1, '1× (Livestream / genau)'], [2, '2× (schnellstes bei YouTube)']], 2);
+    else setRates([[2, '2× (genauer)'], [4, '4×'], [8, '8×'], [16, '16× (nur bei 360p/480p)']], 4);
+    startBtn.disabled = m === 'yt' ? !ytPlayer : !video.src;
+  }
+  document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => setMode(b.dataset.src)));
+  $('#ytLoad').addEventListener('click', loadYouTube);
+  $('#ytUrl').addEventListener('keydown', e => { if (e.key === 'Enter') loadYouTube(); });
+  setMode('yt');
 
   fileIn.addEventListener('change', () => {
     const f = fileIn.files[0]; if (!f) return;
-    video.src = URL.createObjectURL(f); video.muted = true;
+    video.src = URL.createObjectURL(f); video.muted = true; video.hidden = false;
     $('#filename').textContent = f.name + ' · ' + (f.size / 1e6).toFixed(0) + ' MB';
     startBtn.disabled = false; status('Video geladen. „Analyse starten“ drücken.');
   });
@@ -20,8 +164,10 @@
     $('#filename').textContent += ` · ${video.videoWidth}×${video.videoHeight} · ${fmt(video.duration)}`;
     if (video.videoHeight < 700) status('Hinweis: Video unter 720p – Kegel und Probewürfe werden erkannt, Geschwindigkeit und Spielernamen nicht (Namen kannst du danach eintragen).', true);
   });
-  video.addEventListener('error', () => status('Dieses Video kann der Browser nicht abspielen. Bitte als MP4 (H.264) speichern.', true));
-  function status(t, err) { statusEl.textContent = t; statusEl.className = err ? 'err' : ''; }
+  video.addEventListener('error', () => { if (mode === 'file') status('Dieses Video kann der Browser nicht abspielen. Bitte als MP4 (H.264) speichern.', true); });
+  const curTime = () => mode === 'yt' ? (ytPlayer ? ytPlayer.getCurrentTime() : 0) : video.currentTime;
+  $('#fromNow').addEventListener('click', () => { $('#from').value = hms(curTime()); });
+  $('#toNow').addEventListener('click', () => { $('#to').value = hms(curTime()); });
 
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -30,41 +176,46 @@
     const [x0, x1, y0, y1] = clampRect(r), d = ctx.getImageData(x0, y0, x1 - x0, y1 - y0);
     return { data: d.data, width: x1 - x0, height: y1 - y0, x0, y0 };
   }
-  // Zeitangaben: "75", "1:15", "0:01:15" oder "1:02:30"
-  function parseTime(v) {
-    v = (v || '').trim().replace(',', '.'); if (!v) return null;
-    const p = v.split(':').map(Number); if (p.some(isNaN)) return NaN;
-    return p.reduce((s, x) => s * 60 + x, 0);
-  }
-  const hms = s => `${Math.floor(s / 3600)}:${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-  $('#fromNow').addEventListener('click', () => { $('#from').value = hms(video.currentTime); });
-  $('#toNow').addEventListener('click', () => { $('#to').value = hms(video.currentTime); });
   let RANGE = { from: 0, to: Infinity };
-  const seek = t => new Promise(r => { video.addEventListener('seeked', r, { once: true }); video.currentTime = t; });
+  window.__9pin = { canvas, get T() { return T; } }; // zur Fehlersuche
 
   // ---------- Einmessen ----------
-  async function calibrateVideo() {
+  function newRange() {
     const T0 = KegelCore.makeT(prof, canvas.width, canvas.height);
     const cr = clampRect(KegelCore.rect(T0, prof.calibRegion));
     const reg = { x0: cr[0], y0: cr[2], w: cr[1] - cr[0], h: cr[3] - cr[2] };
-    const mn = new Float32Array(reg.w * reg.h).fill(255), mx = new Float32Array(reg.w * reg.h);
-    // Proben im gewählten Zeitraum (mind. 10 Minuten, damit genug Lichter wechseln)
-    let a = RANGE.from, b = Math.min(RANGE.to, video.duration);
-    if (b - a < 600) { const m = (a + b) / 2; a = Math.max(0, m - 300); b = Math.min(video.duration, a + 600); }
-    b = Math.min(b, a + 1800);
-    const N = 80;
-    for (let i = 0; i < N && running; i++) {
-      await seek(a + (b - a) * (i + 0.5) / N);
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const d = ctx.getImageData(reg.x0, reg.y0, reg.w, reg.h).data;
-      for (let k = 0; k < reg.w * reg.h; k++) {
-        const g = .299 * d[k * 4] + .587 * d[k * 4 + 1] + .114 * d[k * 4 + 2];
-        if (g < mn[k]) mn[k] = g; if (g > mx[k]) mx[k] = g;
-      }
-      bar.style.width = (i / N * 100).toFixed(0) + '%'; status(`Video wird eingemessen … ${i + 1}/${N}`);
+    return { reg, mn: new Float32Array(reg.w * reg.h).fill(255), mx: new Float32Array(reg.w * reg.h) };
+  }
+  function accumulate(R) {
+    src.draw(ctx);
+    const d = ctx.getImageData(R.reg.x0, R.reg.y0, R.reg.w, R.reg.h).data;
+    for (let k = 0; k < R.reg.w * R.reg.h; k++) {
+      const g = .299 * d[k * 4] + .587 * d[k * 4 + 1] + .114 * d[k * 4 + 2];
+      if (g < R.mn[k]) R.mn[k] = g; if (g > R.mx[k]) R.mx[k] = g;
     }
-    const range = mx.map((v, k) => v - mn[k]);
-    return KegelCore.calibrate(range, reg, prof, canvas.width, canvas.height);
+  }
+  async function calibrateVideo() {
+    const R = newRange();
+    if (src.live) { // Livestream: 2 Minuten zusehen
+      const t0 = performance.now();
+      while (running && performance.now() - t0 < 120000) {
+        accumulate(R); await sleep(500);
+        bar.style.width = ((performance.now() - t0) / 1200).toFixed(0) + '%';
+        status(`Livestream wird eingemessen … ${Math.round(120 - (performance.now() - t0) / 1000)} s`);
+      }
+    } else {
+      let a = RANGE.from, b = Math.min(RANGE.to, src.duration);
+      if (b - a < 600) { const m = (a + b) / 2; a = Math.max(0, m - 300); b = Math.min(src.duration, a + 600); }
+      b = Math.min(b, a + 1800);
+      const N = src.kind === 'yt' ? 30 : 80;
+      for (let i = 0; i < N && running; i++) {
+        await src.seek(a + (b - a) * (i + 0.5) / N);
+        accumulate(R);
+        bar.style.width = (i / N * 100).toFixed(0) + '%'; status(`Video wird eingemessen … ${i + 1}/${N}`);
+      }
+    }
+    const range = R.mx.map((v, k) => v - R.mn[k]);
+    return KegelCore.calibrate(range, R.reg, prof, canvas.width, canvas.height);
   }
 
   // ---------- Overlay: Spieler + Bahn per Texterkennung (nur ab 720p) ----------
@@ -112,8 +263,14 @@
   }
 
   // ---------- Hauptlauf ----------
-  startBtn.addEventListener('click', start);
-  stopBtn.addEventListener('click', () => { running = false; video.pause(); finish(); });
+  startBtn.addEventListener('click', () => start().catch(e => { status(e.message || String(e), true); stopRun(true); }));
+  stopBtn.addEventListener('click', () => stopRun());
+  function stopRun(silent) {
+    const was = running; running = false;
+    try { src && src.pause(); } catch (e) {}
+    if (src) src.stop();
+    if (!silent || was) finish();
+  }
 
   async function start() {
     prof = KegelProfiles[profSel.value];
@@ -121,25 +278,32 @@
     if (Number.isNaN(f) || Number.isNaN(t2)) { status('Zeitangabe nicht verstanden – bitte z. B. 0:45:00 oder 45:00 eingeben.', true); return; }
     RANGE = { from: Math.max(0, f || 0), to: t2 == null ? Infinity : t2 };
     if (RANGE.to <= RANGE.from + 30) { status('„Bis“ muss mindestens 30 Sekunden nach „Von“ liegen.', true); return; }
-    if (video.readyState < 2) await new Promise(r => video.addEventListener('loadeddata', r, { once: true }));
-    canvas.width = video.videoWidth; canvas.height = video.videoHeight; highRes = video.videoHeight >= 700;
+    src = mode === 'yt' ? ytSource : fileSource;
     lanes = {}; results = []; names = {}; lastOv = null; lastOvT = -99; tracker = null;
     $('#results').hidden = true; startBtn.disabled = true; stopBtn.disabled = false; running = true;
-    video.pause(); video.playbackRate = 1;
+    await src.ready();
+    if (src.kind === 'yt') {
+      $('#ytshield').hidden = false;               // keine Maus-Einblendungen im Player während der Analyse
+      await startCapture();
+      if (src.live) RANGE = { from: 0, to: Infinity };
+    } else { video.pause(); video.playbackRate = 1; }
+    canvas.width = src.width; canvas.height = src.height; highRes = canvas.height >= 700;
+    if (src.kind === 'yt' && !highRes)
+      status(`Hinweis: Das Video kommt nur mit ${canvas.width}×${canvas.height} an – für Geschwindigkeit und Namen das Fenster vergrößern.`, true);
     T = await calibrateVideo();
     if (!running) return;
     if (T.quality < 40) status('Achtung: Die Kegelbild-Anzeige wurde im Video nicht sicher gefunden – passt das Bahnprofil zu diesem Video?', true);
     tracker = new KegelCore.Tracker(prof, T, { speed: highRes });
     const R = clampRect(KegelCore.rect(T, prof.region)), CNT = prof.counter.map(r => clampRect(KegelCore.rect(T, r)));
-    await seek(RANGE.from);
-    video.playbackRate = +rateSel.value;
+    if (!src.live) await src.seek(RANGE.from);
+    src.play(+rateSel.value);
     let lastT = -1, busy = false, lastCheck = -99, lastCnt = -99, prevCnt = null;
-    const onFrame = async (now, meta) => {
+    const onFrame = async () => {
       if (!running) return;
-      const t = meta ? meta.mediaTime : video.currentTime;
+      const t = src.time();
       if (!busy && t > lastT) {
         lastT = t; busy = true;
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        src.draw(ctx);
         tracker.step(t, grab(R), l => lanes[l]);
         if (t - lastCnt >= 2) { // Wurfzähler im Overlay: Änderung = echter Wurf (bei Probewürfen bleibt er stehen)
           lastCnt = t;
@@ -150,28 +314,27 @@
           prevCnt = cur;
         }
         if (highRes && t - lastCheck >= 2) { lastCheck = t;
-          if (overlayChanged(t)) { video.pause(); await readOverlay(); if (running) video.play(); } }
-        const end = Math.min(RANGE.to, video.duration || Infinity);
-        bar.style.width = (isFinite(end) ? (t - RANGE.from) / (end - RANGE.from) * 100 : 0).toFixed(1) + '%';
-        status(`Analysiere … ${fmt(t)} / ${fmt(end)} · ${tracker.count} Würfe erkannt`);
+          if (overlayChanged(t)) { if (!src.live) src.pause(); await readOverlay(); if (running && !src.live) src.play(+rateSel.value); } }
+        const end = Math.min(RANGE.to, src.duration || Infinity);
+        bar.style.width = (isFinite(end) && !src.live ? (t - RANGE.from) / (end - RANGE.from) * 100 : 100).toFixed(1) + '%';
+        status(`Analysiere … ${fmt(t)}${src.live ? ' (live)' : ' / ' + fmt(end)} · ${tracker.count} Würfe erkannt`);
         busy = false;
       }
-      if (video.ended || t >= RANGE.to) { if (running) { running = false; video.pause(); finish(); } return; }
-      if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(onFrame); else setTimeout(() => onFrame(0, null), 30);
+      if (src.ended() || t >= RANGE.to) { if (running) stopRun(); return; }
+      src.onFrame(onFrame);
     };
-    video.addEventListener('ended', () => { if (running) { running = false; finish(); } }, { once: true });
     if (highRes) await getWorker();
-    if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(onFrame); else setTimeout(() => onFrame(0, null), 30);
-    video.play();
+    src.onFrame(onFrame);
   }
 
   function finish() {
-    if (!tracker) { startBtn.disabled = false; stopBtn.disabled = true; return; }
+    startBtn.disabled = false; stopBtn.disabled = true;
+    if (!tracker) return;
     results = tracker.end();
     for (const r of results) if (!r.probe && r.spieler) { const k = key(r); if (!names[k]) names[k] = { name: r.spieler, team: r.team }; }
-    startBtn.disabled = false; stopBtn.disabled = true; bar.style.width = '100%';
+    bar.style.width = '100%';
     const g = results.filter(r => !r.probe);
-    const rng = RANGE.from > 0 || isFinite(RANGE.to) ? ` im Zeitraum ${hms(RANGE.from)}–${isFinite(RANGE.to) ? hms(Math.min(RANGE.to, video.duration)) : 'Ende'}` : '';
+    const rng = RANGE.from > 0 || isFinite(RANGE.to) ? ` im Zeitraum ${hms(RANGE.from)}–${isFinite(RANGE.to) ? hms(Math.min(RANGE.to, src.duration || RANGE.to)) : 'Ende'}` : '';
     status(`Fertig: ${g.length} Spielwürfe, ${results.length - g.length} Probewürfe erkannt${rng}.`);
     render();
   }
@@ -179,7 +342,6 @@
   // ---------- Darstellung ----------
   const key = r => `${r.durchgang}-${r.satz}-${r.bahn}`;
   const who = r => r.probe ? null : (names[key(r)] && names[key(r)].name) || null;
-  const fmt = s => isFinite(s) ? `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}` : '–';
   const dec = (v, n = 1) => v.toFixed(n).replace('.', ',');
   const POS = { 1: [50, 88], 2: [32, 70], 3: [68, 70], 4: [14, 52], 5: [50, 52], 6: [86, 52], 7: [32, 34], 8: [68, 34], 9: [50, 16] };
   function pinSvg(r, size = 46) {
@@ -242,8 +404,9 @@
       <td class="num">${r.geschw ? dec(r.geschw) : '–'}</td>
       <td>${r.vollstaendig ? '' : '<span class="tag warn">unvollständig</span>'}</td></tr>`).join('');
     document.querySelectorAll('.jump').forEach(a => a.addEventListener('click', e => {
-      e.preventDefault(); video.playbackRate = 1; video.currentTime = Math.max(0, +a.closest('tr').dataset.t - 1.5); video.play();
-      video.scrollIntoView({ behavior: 'smooth', block: 'center' }); }));
+      e.preventDefault(); const t = Math.max(0, +a.closest('tr').dataset.t - 1.5);
+      if (mode === 'yt' && ytPlayer) { ytPlayer.setPlaybackRate(1); ytPlayer.seekTo(t, true); ytPlayer.unMute(); ytPlayer.playVideo(); $('#ytwrap').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+      else { video.playbackRate = 1; video.currentTime = t; video.play(); video.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }));
   }
   $('#showProbe').addEventListener('change', renderTable);
 
@@ -256,7 +419,7 @@
       r.kegel.join(' '), r.vorher.join(' '), r.neuner ? 'ja' : '', !r.probe && r.anzahl === 0 ? 'ja' : '',
       [1,2,3,4,5,6,7,8,9].filter(k => !r.kegel.includes(k) && !r.vorher.includes(k)).map(k => KEGEL[k]).join(', '),
       r.geschw ? dec(r.geschw) : '', r.vollstaendig ? 'ja' : 'nein']);
-    download('wuerfe.csv', '﻿' + [head, ...rows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\n'), 'text/csv');
+    download('wuerfe.csv', '\ufeff' + [head, ...rows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\n'), 'text/csv');
   });
   $('#json').addEventListener('click', () => download('wuerfe.json', JSON.stringify(results.map(r => ({ ...r, spieler: who(r) })), null, 2), 'application/json'));
 })();

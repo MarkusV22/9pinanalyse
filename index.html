@@ -48,6 +48,12 @@
   .hint { color:var(--muted); font-size:13px; }
   .tr { display:flex; gap:4px; } .tr input { background:#0e1422; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; width:96px; }
   button.mini { padding:6px 10px; font-size:14px; }
+  .tabs { display:flex; gap:6px; margin-bottom:12px; }
+  .tab { background:#0e1422; color:var(--muted); border:1px solid var(--line); }
+  .tab.active { background:var(--acc); color:#06231a; border-color:var(--acc); }
+  #ytwrap { position:relative; width:100%; aspect-ratio:16/9; margin-top:12px; background:#000; border-radius:8px; overflow:hidden; }
+  #ytwrap iframe, #yt { position:absolute; inset:0; width:100%; height:100%; border:0; }
+  #ytshield { position:absolute; inset:0; cursor:wait; }
 </style>
 </head>
 <body>
@@ -57,12 +63,17 @@
 </header>
 <main>
   <section class="panel">
-    <div class="controls">
+    <div class="tabs"><button class="tab active" data-src="yt">YouTube-Link</button><button class="tab" data-src="file">Videodatei</button></div>
+    <div class="controls" id="srcYt">
+      <label style="flex:1;min-width:320px">YouTube-Link (Video oder Livestream)<input id="ytUrl" placeholder="https://www.youtube.com/watch?v=…" style="background:#0e1422;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit"></label>
+      <button class="sec" id="ytLoad">Video laden</button>
+    </div>
+    <div class="controls" id="srcFile" hidden>
       <label>Video (MP4/MOV, aus dem Livestream)<input type="file" id="file" accept="video/*"></label>
+    </div>
+    <div class="controls" style="margin-top:12px">
       <label>Bahnprofil<select id="profile"></select></label>
-      <label>Tempo<select id="rate">
-        <option value="2">2× (genauer)</option><option value="4" selected>4×</option><option value="8">8×</option><option value="16">16× (nur bei 360p/480p)</option>
-      </select></label>
+      <label>Tempo<select id="rate"></select></label>
       <label>Von (h:mm:ss)<span class="tr"><input id="from" placeholder="0:00:00" size="8"><button class="sec mini" id="fromNow" title="Aktuelle Videoposition übernehmen">⏱</button></span></label>
       <label>Bis (h:mm:ss)<span class="tr"><input id="to" placeholder="Ende" size="8"><button class="sec mini" id="toNow" title="Aktuelle Videoposition übernehmen">⏱</button></span></label>
       <button id="start" disabled>Analyse starten</button>
@@ -70,9 +81,11 @@
     </div>
     <div id="filename"></div>
     <div class="progress"><div id="bar"></div></div>
-    <div id="status">Video auswählen. Es wird nichts hochgeladen – die Auswertung läuft komplett in deinem Browser.</div>
+    <div id="status">YouTube-Link einfügen und „Video laden“ drücken – oder eine Videodatei wählen.</div>
     <div id="lanes"></div>
-    <video id="video" playsinline controls></video>
+    <div id="ytwrap" hidden><div id="yt"></div><div id="ytshield" hidden></div></div>
+    <video id="video" playsinline controls hidden></video>
+    <p class="hint" id="ytHint">So funktioniert es mit YouTube: Die App spielt das Video hier ab und liest es über die Tab-Freigabe von Chrome/Edge mit. Nach „Analyse starten“ fragt der Browser, ob er <b>diesen Tab teilen</b> darf – bitte „Teilen“ wählen. Es wird nichts hochgeladen oder gespeichert. YouTube erlaubt höchstens 2× Tempo; ein Durchgang (85 min) dauert also gut 40 Minuten. Bei Livestreams läuft die Analyse live mit. Für Geschwindigkeit und Spielernamen das Browserfenster groß machen (Video mind. 720p).</p>
     <p class="hint">Zeitraum: leer lassen für das ganze Video. Tipp: im Video zur Stelle spulen und ⏱ drücken. Beginnt der Zeitraum mitten im Satz, wird die Wurfnummer aus dem Kegelbild geschätzt (≈) – am genauesten, wenn er vor den Probewürfen beginnt.<br>
     Während der Analyse den Tab geöffnet und sichtbar lassen – im Hintergrund pausiert der Browser das Video.</p>
   </section>
@@ -102,6 +115,7 @@
   </section>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script src="https://www.youtube.com/iframe_api"></script>
 <script src="core.js"></script>
 <script src="profiles/neunkirchen.js"></script>
 <script src="app.js"></script>
