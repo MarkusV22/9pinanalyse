@@ -47,30 +47,58 @@
 
   // ---------- Einmessen: Kegelbild-Lichter im Video finden ----------
   // range: Float32Array (w*h) = Helligkeitsumfang (max-min) über viele Bilder für Ausschnitt reg {x0,y0,w,h}
+  // Sucht die 4 Kegelbilder im ganzen Bild (Lage und Größe frei), dann Feinabgleich.
+  // range: Helligkeitsumfang (max-min) über viele Bilder für den Ausschnitt reg {x0,y0,w,h} (am besten das ganze Bild).
+  // Bewertet wird der Kontrast: Lichtpunkte flackern, die Tafel dazwischen bleibt ruhig.
   function calibrate(range0, reg, prof, vw, vh) {
-    // glätten, damit das Maximum in der Lichtmitte liegt
-    const k = Math.max(3, 2 * Math.round(4 * vw / prof.ref.w) + 1);
+    const pos = [], neg = [];
+    for (const l of prof.lanes) prof.dots[l].forEach(([x, y], i) => {
+      pos.push([x, y]); if (i < 9) { neg.push([x - 17, y]); neg.push([x + 17, y]); } });
+    // 1) Grobsuche auf verkleinerter Karte
+    const D = Math.max(1, Math.round(reg.w / 400)), w = Math.floor(reg.w / D), h = Math.floor(reg.h / D);
+    let small = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let m = 0;
+      for (let j = 0; j < D; j++) for (let i = 0; i < D; i++) m += range0[(y * D + j) * reg.w + x * D + i];
+      small[y * w + x] = m / (D * D); }
+    small = boxBlur(small, w, h, 3);
+    let best = { score: -1e9 };
+    for (let f = 0.5; f <= 1.75; f *= 1.02) {
+      const T0 = makeT(prof, vw, vh, f, 0, 0);
+      const P = pos.map(([x, y]) => [(tx(T0, x) - reg.x0) / D, (ty(T0, y) - reg.y0) / D]);
+      const N = neg.map(([x, y]) => [(tx(T0, x) - reg.x0) / D, (ty(T0, y) - reg.y0) / D]);
+      const all = P.concat(N), mnx = Math.min(...all.map(p => p[0])), mxx = Math.max(...all.map(p => p[0]));
+      const mny = Math.min(...all.map(p => p[1])), mxy = Math.max(...all.map(p => p[1]));
+      const Pi = P.map(([x, y]) => [Math.round(x), Math.round(y)]), Ni = N.map(([x, y]) => [Math.round(x), Math.round(y)]);
+      for (let oy = Math.ceil(1 - mny); oy <= Math.floor(h - 2 - mxy); oy++)
+        for (let ox = Math.ceil(1 - mnx); ox <= Math.floor(w - 2 - mxx); ox++) {
+          let sp = 0, sn = 0;
+          for (const [x, y] of Pi) sp += small[(y + oy) * w + x + ox];
+          for (const [x, y] of Ni) sn += small[(y + oy) * w + x + ox];
+          const sc = sp / Pi.length - sn / Ni.length;
+          if (sc > best.score) best = { score: sc, f, dx: ox * D / T0.sx, dy: oy * D / T0.sy };
+        }
+    }
+    // 2) Feinabgleich in voller Auflösung
+    const k = Math.max(3, 2 * Math.round(4 * best.f * vw / prof.ref.w) + 1);
     const range = boxBlur(range0, reg.w, reg.h, k);
     const val = (x, y) => {
       const ix = Math.round(x) - reg.x0, iy = Math.round(y) - reg.y0;
       if (ix < 0 || iy < 0 || ix >= reg.w || iy >= reg.h) return 0;
       return range[iy * reg.w + ix];
     };
-    const pts = []; for (const l of prof.lanes) for (const p of prof.dots[l]) pts.push(p);
-    const score = T0 => { let s = 0; for (const [x, y] of pts) s += val(tx(T0, x), ty(T0, y)); return s; };
-    const st = Math.max(1, prof.ref.w / vw); // ca. 1 Videopixel in Referenzeinheiten
-    let best = { score: -1 };
-    for (let f = 0.97; f <= 1.0301; f += 0.005)
-      for (let dy = -45; dy <= 45; dy += st) for (let dx = -45; dx <= 45; dx += st) {
-        const s = score(makeT(prof, vw, vh, f, dx, dy)); if (s > best.score) best = { score: s, f, dx, dy };
-      }
-    const b0 = best;
-    for (let f = b0.f - 0.005; f <= b0.f + 0.0051; f += 0.001)
-      for (let dy = b0.dy - st; dy <= b0.dy + st; dy += st / 4) for (let dx = b0.dx - st; dx <= b0.dx + st; dx += st / 4) {
-        const s = score(makeT(prof, vw, vh, f, dx, dy)); if (s > best.score) best = { score: s, f, dx, dy };
-      }
+    const score = T0 => { let sp = 0, sn = 0;
+      for (const [x, y] of pos) sp += val(tx(T0, x), ty(T0, y));
+      for (const [x, y] of neg) sn += val(tx(T0, x), ty(T0, y));
+      return sp / pos.length - sn / neg.length; };
+    const b0 = best, st = Math.max(0.5, prof.ref.w / vw / b0.f) / 2; // ca. ½ Videopixel in Referenzeinheiten
+    best = { score: -1e9 };
+    for (let f = b0.f * 0.97; f <= b0.f * 1.0301; f += b0.f * 0.0025)
+      for (let dy = b0.dy - 2.5 * D / (vh / prof.ref.h); dy <= b0.dy + 2.5 * D / (vh / prof.ref.h); dy += st)
+        for (let dx = b0.dx - 2.5 * D / (vw / prof.ref.w); dx <= b0.dx + 2.5 * D / (vw / prof.ref.w); dx += st) {
+          const sc = score(makeT(prof, vw, vh, f, dx, dy)); if (sc > best.score) best = { score: sc, f, dx, dy };
+        }
     const T = makeT(prof, vw, vh, best.f, best.dx, best.dy);
-    T.quality = best.score / pts.length;
+    T.quality = best.score; // Kontrast Lichtpunkte vs. Tafel
     return T;
   }
 

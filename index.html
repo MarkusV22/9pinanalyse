@@ -56,7 +56,8 @@
   #ytshield { position:absolute; inset:0; cursor:wait; }
   .live { border-top:1px solid var(--line); margin-top:14px; }
   .stage { display:grid; grid-template-columns:1fr; gap:16px; align-items:start; }
-  body.running .stage { grid-template-columns:minmax(0,3fr) minmax(340px,2fr); }
+  @media (min-width:1300px) { body.running .stage { grid-template-columns:minmax(0,3fr) minmax(380px,2fr); } }
+  @media (max-width:1299px) { body.running .stage-main { position:sticky; top:0; z-index:5; background:var(--panel); padding-bottom:6px; } }
   body.running .live { border-top:0; margin-top:12px; }
   body.running main { max-width:1700px; }
   #liveView { width:100%; background:#000; border-radius:8px; }

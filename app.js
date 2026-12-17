@@ -183,10 +183,8 @@
   window.__9pin = { canvas, get T() { return T; } }; // zur Fehlersuche
 
   // ---------- Einmessen ----------
-  function newRange() {
-    const T0 = KegelCore.makeT(prof, canvas.width, canvas.height);
-    const cr = clampRect(KegelCore.rect(T0, prof.calibRegion));
-    const reg = { x0: cr[0], y0: cr[2], w: cr[1] - cr[0], h: cr[3] - cr[2] };
+  function newRange() { // ganzes Bild – die Anzeige wird überall gesucht
+    const reg = { x0: 0, y0: 0, w: canvas.width, h: canvas.height };
     return { reg, mn: new Float32Array(reg.w * reg.h).fill(255), mx: new Float32Array(reg.w * reg.h) };
   }
   function accumulate(R) {
@@ -218,6 +216,7 @@
       }
     }
     const range = R.mx.map((v, k) => v - R.mn[k]);
+    status('Suche die Kegelbild-Anzeige im Bild …'); await sleep(50);
     return KegelCore.calibrate(range, R.reg, prof, canvas.width, canvas.height);
   }
 
@@ -300,7 +299,7 @@
       status(`Hinweis: Das Video kommt nur mit ${canvas.width}×${canvas.height} an – für Geschwindigkeit und Namen das Fenster vergrößern.`, true);
     T = await calibrateVideo();
     if (!running) return;
-    if (T.quality < 40) status('Achtung: Die Kegelbild-Anzeige wurde im Video nicht sicher gefunden – passt das Bahnprofil zu diesem Video?', true);
+    if (T.quality < 50) status('Achtung: Die Kegelbild-Anzeige wurde im Video nicht sicher gefunden – passt das Bahnprofil zu diesem Video? In der Live-Ansicht prüfen, ob die Kreise auf den Lichtern sitzen.', true);
     liveList = []; liveFlash = {};
     tracker = new KegelCore.Tracker(prof, T, { speed: highRes, onThrow: w => {
       liveList.unshift(w); if (liveList.length > 40) liveList.pop(); liveFlash[w.bahn] = performance.now(); liveDirty = true; } });
